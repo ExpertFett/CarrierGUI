@@ -33,6 +33,7 @@ Thumbs.db
 LSO/*-log.txt
 LSO/*-install-log.txt
 LSO/*-uninstall-log.txt
+F10Bridge/*-log.txt
 
 # Stray pasted screenshots
 LSO/image-*.png

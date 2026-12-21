@@ -1,4 +1,4 @@
--- CarrierGUI dialog layout  (v1.3-beta56 — login + 4-tab + LIVE rescale + tacview LSO)
+-- CarrierGUI dialog layout  (v1.3-beta72 — NVG OFF/ON buttons; beta63: flat style on every tab; beta62: tab bar / footer / DECKBOSS)
 -- Loaded by carrier-gui-hook.lua via DialogLoader.spawnDialogFromFile.
 -- The hook wires each btn* child and toggles tab visibility.
 --
@@ -34,6 +34,53 @@ end
 
 local ButtonSkin = { ["params"] = { ["name"] = "buttonSkin" } }
 
+-- ── beta62 FLAT CONTROLS ───────────────────────────────────────────────
+-- Flat dark buttons built on the stock colour-only Button skin
+-- (buttonSkin_msg: no image, has hover/pressed states).  DialogLoader deep-
+-- merges these tables over that base.  The hook swaps the lit variants in at
+-- runtime (active tab, last-commanded lights/beacons) with setSkin — it
+-- carries its own scale-aware copies of the same colours.
+local function nine(col, edge)
+    edge = edge or col
+    return {
+        ["center_center"] = col,
+        ["center_bottom"] = edge, ["center_top"]  = edge,
+        ["left_bottom"]   = edge, ["left_center"] = edge, ["left_top"]  = edge,
+        ["right_bottom"]  = edge, ["right_center"] = edge, ["right_top"] = edge,
+        ["insets"] = { ["bottom"] = 1, ["left"] = 1, ["right"] = 1, ["top"] = 1 },
+    }
+end
+local function btnText(color, size)
+    return {
+        ["blur"] = 0, ["color"] = color,
+        ["font"] = "DejaVuLGCSansCondensed-Bold.ttf",
+        ["fontSize"] = S(size or 12), ["lineHeight"] = 0,
+        ["horzAlign"] = { ["type"] = "middle" }, ["vertAlign"] = { ["type"] = "middle" },
+        ["shadowOffset"] = { ["horz"] = 0, ["vert"] = 0 },
+    }
+end
+local function mkFlatBtnSkin(fill, hover, press, edge, text, textHover, size)
+    return {
+        ["params"] = { ["name"] = "buttonSkin_msg",
+            ["insets"]  = { ["bottom"] = 1, ["left"] = 1, ["right"] = 1, ["top"] = 1 },
+            ["minSize"] = { ["horz"] = 0, ["vert"] = 0 } },
+        ["states"] = {
+            ["released"] = { [1] = { ["bkg"] = nine(fill,  edge), ["text"] = btnText(text, size) } },
+            ["hover"]    = { [1] = { ["bkg"] = nine(hover, edge), ["text"] = btnText(textHover, size) } },
+            ["pressed"]  = { [1] = { ["bkg"] = nine(press, edge), ["text"] = btnText(textHover, size) } },
+            ["disabled"] = { [1] = { ["bkg"] = nine(fill,  edge), ["text"] = btnText("0x55626bff", size) } },
+        },
+    }
+end
+-- KEEP THESE COLOURS IN STEP WITH rebuildFlatSkins() IN THE HOOK
+local TabSkin = mkFlatBtnSkin("0x11171bff", "0x1a2228ff", "0x151c21ff", "0x11171bff", "0x7f8d97ff", "0xd7dee3ff", 13)
+local SegSkin = mkFlatBtnSkin("0x1a2228ff", "0x222c33ff", "0x2a3640ff", "0x2f3d47ff", "0x9aa7b0ff", "0xd7dee3ff", 12)
+local SegSmSkin   = mkFlatBtnSkin("0x1a2228ff", "0x222c33ff", "0x2a3640ff", "0x2f3d47ff", "0x9aa7b0ff", "0xd7dee3ff", 11)   -- small in-row buttons (C / U)
+local PrimarySkin = mkFlatBtnSkin("0x1f6b45ff", "0x257a50ff", "0x1a5a3aff", "0x2f8f5fff", "0xeafff3ff", "0xffffffff", 13)
+local WaveSkin    = mkFlatBtnSkin("0x3a1719ff", "0x4d1d20ff", "0x6a2327ff", "0x8a2f35ff", "0xff9a9aff", "0xffd0d0ff", 16)
+local CutSkin     = mkFlatBtnSkin("0x14321fff", "0x1a4229ff", "0x1f6b45ff", "0x2f8f5fff", "0x8fe8b5ff", "0xd6ffe6ff", 16)
+ButtonSkin = SegSkin   -- beta63: every btn() without its own skin is flat
+
 local function mkLabelSkin(color, size)
     return {
         ["params"] = { ["name"] = "staticSkin", ["textWrapping"] = false },
@@ -51,7 +98,7 @@ local function mkLabelSkin(color, size)
     }
 end
 
-local LabelSkin  = mkLabelSkin("0xfbb941ff", 14)   -- section headers (amber)
+local LabelSkin  = mkLabelSkin("0xf2b13cff", 14)   -- section headers (amber)
 local ValueSkin  = mkLabelSkin("0xffffffff", 16)   -- stepper values (white)
 local CapSkin    = mkLabelSkin("0xccccccff", 13)   -- captions (grey)
 
@@ -162,6 +209,24 @@ local TRANSPARENT_SKIN = mkSolidSkin("0x00000000") -- fully transparent (image-o
 local CONTACT_SKIN     = mkSolidSkin("0xffe000ff") -- radar contact blip (bright yellow)
 local DECK_BLIP_SKIN   = mkSolidSkin("0x20e0ffff") -- DECKBOSS aircraft blip (bright cyan — pops on the busy deck image)
 
+local TABBAR_BG_SKIN = mkSolidSkin("0x11171bff")   -- tab strip
+local LINE_SKIN      = mkSolidSkin("0x25313aff")   -- hairlines / card borders
+local SEC_BG_SKIN    = mkSolidSkin("0x1a232aff")   -- section bars
+local ZEBRA_SKIN     = mkSolidSkin("0x151c21ff")   -- alternate table rows
+local CARD_BG_SKIN   = mkSolidSkin("0x151c21ff")   -- cards + footer
+local AMBER_SKIN     = mkSolidSkin("0xf2b13cff")   -- active-tab underline
+local DECK_BG_SKIN   = mkSolidSkin("0x0b1013ff")   -- deck view well
+local LED_ON_SKIN    = mkSolidSkin("0x3ddc84ff")
+local LED_OFF_SKIN   = mkSolidSkin("0x3a4650ff")
+local SecSkin  = mkLabelSkin("0xf2b13cff", 13)     -- section title (amber)
+local CellSkin = mkLabelSkin("0xd7dee3ff", 13)     -- table cells / row names
+local HeadSkin = mkLabelSkin("0x7f8d97ff", 12)     -- column heads / small captions (muted)
+local MetaSkin = mkLabelSkin("0x7f8d97ff", 12)     -- right-hand section summary
+MetaSkin.states.released[1].text.horzAlign = { ["type"] = "max" }
+local SecSmSkin       = mkLabelSkin("0xf2b13cff", 12)   -- compact section title
+local TBL_EDGE_SKIN   = mkSolidSkin("0x2f3d47ff")       -- table outer border / head rule
+local SCOPE_EDGE_SKIN = mkSolidSkin("0x2f6a45ff")       -- scope frame (soft green)
+
 local function solidW(x, y, w, h, skin, z)
     return {
         ["params"] = {
@@ -221,12 +286,42 @@ c.bgPanel = solidW(2, 32, W - 4, H - 36, PANEL_BG_SKIN, 0)
 -- beta50: 4 tabs + a small LOG OUT button.  The tab bar is HIDDEN until the
 -- user logs in (Olympus) or picks local mode — the LOGIN tab owns the window
 -- until then.  4*118 + 3*6 = 490; OUT at 502 (32 wide) ends 534 = W-PAD.
-local TAB_W, TAB_GAP = 118, 6
-c.btnTabMarshall = btn("MARSHALL", PAD + (TAB_W+TAB_GAP)*0, 4, TAB_W)
-c.btnTabTower    = btn("TOWER",    PAD + (TAB_W+TAB_GAP)*1, 4, TAB_W)
-c.btnTabLso      = btn("LSO",      PAD + (TAB_W+TAB_GAP)*2, 4, TAB_W)
-c.btnTabDeckboss = btn("DECKBOSS", PAD + (TAB_W+TAB_GAP)*3, 4, TAB_W)
-c.btnLogout      = btn("OUT",      502, 4, 32)
+local TAB_W, TAB_GAP = 124, 0     -- beta62: contiguous flat tabs, 4*124 = 496
+c.bgTabBar = solidW(2, 0, W - 4, 32, TABBAR_BG_SKIN, 0)
+c.lnTabBar = solidW(2, 31, W - 4, 1, LINE_SKIN, 1)
+c.btnTabMarshall = btn("MARSHALL", PAD + (TAB_W+TAB_GAP)*0, 4, TAB_W, TabSkin)
+c.btnTabTower    = btn("TOWER",    PAD + (TAB_W+TAB_GAP)*1, 4, TAB_W, TabSkin)
+c.btnTabLso      = btn("LSO",      PAD + (TAB_W+TAB_GAP)*2, 4, TAB_W, TabSkin)
+c.btnTabDeckboss = btn("DECKBOSS", PAD + (TAB_W+TAB_GAP)*3, 4, TAB_W, TabSkin)
+c.btnLogout      = btn("OUT",      502, 4, 32, SegSkin)
+-- beta72: a fifth tab for the instrument cases (II and III).  The hook lays the
+-- tab buttons out: four at 124 px, or five at 99 px with STACK after MARSHALL.
+c.btnTabStack    = btn("STACK",    -300, 4, 99, TabSkin)
+-- amber underline: the hook parks it under whichever tab is showing
+c.tabUnder = solidW(-300, -300, TAB_W, 2, AMBER_SKIN, 5)
+
+-- Section bar: dark strip + hairline + amber title + right-hand summary.
+-- Makes four widgets: <key>, <key>Bg, <key>Ln, <key>Meta.
+local function secBar(key, text, y, meta)
+    c[key .. "Bg"]   = solidW(2, y, W - 4, 20, SEC_BG_SKIN, 1)
+    c[key .. "Ln"]   = solidW(2, y, W - 4, 1, LINE_SKIN, 2)
+    c[key]           = lbl(text, 10, y + 3, 250, SecSkin, 16)
+    c[key .. "Meta"] = lbl(meta or "", 270, y + 4, 260, MetaSkin, 15)
+end
+-- Card: filled panel with a 1 px border.  <key>Bg/T/B/L/R.
+local function card(key, x, y, w, h)
+    c[key .. "Bg"] = solidW(x, y, w, h, CARD_BG_SKIN, 1)
+    c[key .. "T"]  = solidW(x, y, w, 1, LINE_SKIN, 2)
+    c[key .. "B"]  = solidW(x, y + h - 1, w, 1, LINE_SKIN, 2)
+    c[key .. "L"]  = solidW(x, y, 1, h, LINE_SKIN, 2)
+    c[key .. "R"]  = solidW(x + w - 1, y, 1, h, LINE_SKIN, 2)
+end
+
+-- Section strip behind an existing header label: <key>Bg + <key>Ln.
+local function bar(key, y, h)
+    c[key .. "Bg"] = solidW(2, y, W - 4, h or 19, SEC_BG_SKIN, 1)
+    c[key .. "Ln"] = solidW(2, y, W - 4, 1, LINE_SKIN, 2)
+end
 
 -- =============================================================== LOGIN TAB ==
 -- beta50: Olympus login IS the front door.  Enter the squad's Olympus host +
@@ -274,7 +369,7 @@ local function edit(text, x, y, w, password)
     }
 end
 
-c.lblLoginHdr  = lbl("CONNECT TO MOTHER", PAD, 48, 400, LabelSkin, 20)
+c.lblLoginHdr  = lbl("CONNECT TO MOTHER", PAD, 8, 400, SecSkin, 16)
 c.lblLoginSub  = lbl("Log in to your squad's DCS Olympus server -", PAD, 76, W - PAD*2, CapSkin, 14)
 c.lblLoginSub2 = lbl("same address + Game master password as Olympus / OPT Live.", PAD, 93, W - PAD*2, CapSkin, 14)
 
@@ -286,7 +381,7 @@ c.edPort     = edit("3000", 320, 142, 100)
 c.lblPassCap = lbl("GAME MASTER PASSWORD", PAD, 184, 300, CapSkin, 14)
 c.edPass     = edit("", PAD, 202, 414, true)   -- masked
 
-c.btnConnect   = btn("CONNECT", PAD, 248, 250)
+c.btnConnect   = btn("CONNECT", PAD, 248, 250, PrimarySkin)
 c.btnConnect.params.bounds.h = S(40)
 c.btnLocalMode = btn("LOCAL / HOST MODE", 272, 248, 262)
 c.btnLocalMode.params.bounds.h = S(40)
@@ -300,7 +395,7 @@ c.lblLoginHelp3 = lbl("PORT      - 3000 (Olympus web port) or 4512 (backend) dep
 -- UI scale picker (VR readability): cycles 75/100/125/150%, takes effect on
 -- the next DCS start / mission load (the whole dialog is rebuilt at that size).
 c.btnUiScale    = btn("UI SIZE: 100%", PAD, 420, 200)
-c.lblUiScaleCap = lbl("instant - Ctrl+Shift+I / K on any tab - or drag the corner", 216, 426, 318, CapSkin, 14)
+c.lblUiScaleCap = lbl("Ctrl+Shift+I / K on any tab, or drag the corner", 216, 426, 318, CapSkin, 14)
 
 -- ================================================================= TOWER TAB ==
 -- v1.3-beta31: CASE I marshal-stack manager.  Generated by Tools/gen_tower_stack.py.
@@ -308,80 +403,114 @@ c.lblUiScaleCap = lbl("instant - Ctrl+Shift+I / K on any tab - or drag the corne
 --   + side-view angels ladder + STACK / CHARLIE'D / COMMENCING bordered tables.
 --   Click a STACK row to Charlie it (panel only); pt-3 crossing auto-commences.
 
-c.lblTwrOhHdr = lbl("MARSHAL STACK  ·  CASE I overhead  ·  5 nm", 6, 30, 300, CapSkin, 14)
+bar("twrTop", 32, 12)
+-- beta70: the stack radar (tc*, t3*) now lives on MARSHALL, under the CCZ
+-- tracker; this header moved with it.  TOWER shows the pattern scope (tp*).
+c.lblTwrOhHdr = lbl("STACK  ·  CASE I  ·  5 nm circle", 10, 532, 262, SecSkin, 16)
+c.lblTwrPatHdr = lbl("PATTERN  ·  commence -> break -> groove", 10, 31, 290, SecSmSkin, 13)
+
+-- TOWER pattern scope: 512 x 358, 46 px per nm, ship at (312,320), bow to the
+-- RIGHT, port UP (the view from the tower).  6.5 nm astern .. 4.6 nm ahead,
+-- 6 nm to port .. 1.8 nm to starboard: the whole holding circle, the commence
+-- from point 3, the initial, the break and the pattern.
+c.tpBg = solidW(14, 44, 512, 358, SCOPE_BG_SKIN, 1)
+c.tpBT = solidW(14, 44, 512, 1, SCOPE_EDGE_SKIN, 3)
+c.tpBB = solidW(14, 402, 512, 1, SCOPE_EDGE_SKIN, 3)
+c.tpBL = solidW(14, 44, 1, 358, SCOPE_EDGE_SKIN, 3)
+c.tpBR = solidW(526, 44, 1, 358, SCOPE_EDGE_SKIN, 3)
+-- plain drawing for when the picture is not installed (the picture covers it)
+c.tpAx    = solidW(22, 320, 496, 1, SCOPE_LN_SKIN, 2)
+c.tpShip  = solidW(307, 315, 10, 10, SHIP_MARK_SKIN, 2)
+c.tpInit  = solidW(170, 319, 8, 8, SCOPE_RING_SKIN, 2)
+c.tpInitL = lbl("INITIAL 3 NM", 140, 330, 90, RadarLbl, 12)
+c.tpPt3   = solidW(308, 86, 8, 8, SCOPE_RING_SKIN, 2)
+c.tpPt3L  = lbl("POINT 3", 322, 82, 60, RadarLbl, 12)
+c.tpDwL   = lbl("DOWNWIND", 284, 248, 84, RadarLbl, 12)
+c.tpBowL  = lbl("BRC ->", 470, 304, 50, RadarLbl, 12)
+-- live blips: bright = commenced / in the pattern, dim = still holding
+for i = 1, 12 do
+    c["tpDot" .. i] = solidW(-300, -300, 5, 5, CONTACT_SKIN, 4)
+    c["tpLbl" .. i] = lbl("", -300, -300, 150, SpotSkin, 13)
+    c["tpv" .. i .. "a"] = solidW(-300, -300, 3, 3, CONTACT_SKIN, 4)
+    c["tpv" .. i .. "b"] = solidW(-300, -300, 3, 3, CONTACT_SKIN, 4)
+end
+for i = 1, 8 do
+    c["tpHold" .. i]  = solidW(-300, -300, 4, 4, SCOPE_RG_SKIN, 4)
+    c["tpHoldL" .. i] = lbl("", -300, -300, 60, RadarLbl, 12)
+end
 
 -- overhead circle scope (boat on the far-right edge)
-c.tcBg = solidW(14, 44, 258, 258, SCOPE_BG_SKIN, 1)
-c.tcBT = solidW(14, 44, 258, 1, SCOPE_RG_SKIN, 3)
-c.tcBB = solidW(14, 302, 258, 1, SCOPE_RG_SKIN, 3)
-c.tcBL = solidW(14, 44, 1, 258, SCOPE_RG_SKIN, 3)
-c.tcBR = solidW(272, 44, 1, 258, SCOPE_RG_SKIN, 3)
-c.tcAxH = solidW(22, 173, 242, 1, SCOPE_LN_SKIN, 2)
-c.tcAxV = solidW(143, 52, 1, 242, SCOPE_LN_SKIN, 2)
+c.tcBg = solidW(14, 552, 258, 258, SCOPE_BG_SKIN, 1)
+c.tcBT = solidW(14, 552, 258, 1, SCOPE_EDGE_SKIN, 3)
+c.tcBB = solidW(14, 810, 258, 1, SCOPE_EDGE_SKIN, 3)
+c.tcBL = solidW(14, 552, 1, 258, SCOPE_EDGE_SKIN, 3)
+c.tcBR = solidW(272, 552, 1, 258, SCOPE_EDGE_SKIN, 3)
+c.tcAxH = solidW(22, 681, 242, 1, SCOPE_LN_SKIN, 2)
+c.tcAxV = solidW(143, 560, 1, 242, SCOPE_LN_SKIN, 2)
 
 -- 5 nm holding ring (solid dots)
-c.tcRing1 = solidW(257, 171, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing2 = solidW(256, 185, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing3 = solidW(254, 199, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing4 = solidW(249, 212, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing5 = solidW(244, 225, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing6 = solidW(236, 237, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing7 = solidW(228, 248, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing8 = solidW(218, 258, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing9 = solidW(207, 266, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing10 = solidW(195, 274, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing11 = solidW(182, 279, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing12 = solidW(169, 284, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing13 = solidW(155, 286, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing14 = solidW(141, 287, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing15 = solidW(127, 286, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing16 = solidW(113, 284, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing17 = solidW(100, 279, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing18 = solidW(87, 274, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing19 = solidW(75, 266, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing20 = solidW(64, 258, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing21 = solidW(54, 248, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing22 = solidW(46, 237, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing23 = solidW(38, 225, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing24 = solidW(33, 212, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing25 = solidW(28, 199, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing26 = solidW(26, 185, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing27 = solidW(25, 171, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing28 = solidW(26, 157, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing29 = solidW(28, 143, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing30 = solidW(33, 130, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing31 = solidW(38, 117, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing32 = solidW(46, 105, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing33 = solidW(54, 94, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing34 = solidW(64, 84, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing35 = solidW(75, 76, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing36 = solidW(87, 68, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing37 = solidW(100, 63, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing38 = solidW(113, 58, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing39 = solidW(127, 56, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing40 = solidW(141, 55, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing41 = solidW(155, 56, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing42 = solidW(169, 58, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing43 = solidW(182, 63, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing44 = solidW(195, 68, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing45 = solidW(207, 76, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing46 = solidW(218, 84, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing47 = solidW(228, 94, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing48 = solidW(236, 105, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing49 = solidW(244, 117, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing50 = solidW(249, 130, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing51 = solidW(254, 143, 4, 4, SCOPE_RING_SKIN, 3)
-c.tcRing52 = solidW(256, 157, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing1 = solidW(257, 679, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing2 = solidW(256, 693, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing3 = solidW(254, 707, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing4 = solidW(249, 720, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing5 = solidW(244, 733, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing6 = solidW(236, 745, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing7 = solidW(228, 756, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing8 = solidW(218, 766, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing9 = solidW(207, 774, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing10 = solidW(195, 782, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing11 = solidW(182, 787, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing12 = solidW(169, 792, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing13 = solidW(155, 794, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing14 = solidW(141, 795, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing15 = solidW(127, 794, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing16 = solidW(113, 792, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing17 = solidW(100, 787, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing18 = solidW(87, 782, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing19 = solidW(75, 774, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing20 = solidW(64, 766, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing21 = solidW(54, 756, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing22 = solidW(46, 745, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing23 = solidW(38, 733, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing24 = solidW(33, 720, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing25 = solidW(28, 707, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing26 = solidW(26, 693, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing27 = solidW(25, 679, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing28 = solidW(26, 665, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing29 = solidW(28, 651, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing30 = solidW(33, 638, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing31 = solidW(38, 625, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing32 = solidW(46, 613, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing33 = solidW(54, 602, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing34 = solidW(64, 592, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing35 = solidW(75, 584, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing36 = solidW(87, 576, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing37 = solidW(100, 571, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing38 = solidW(113, 566, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing39 = solidW(127, 564, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing40 = solidW(141, 563, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing41 = solidW(155, 564, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing42 = solidW(169, 566, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing43 = solidW(182, 571, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing44 = solidW(195, 576, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing45 = solidW(207, 584, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing46 = solidW(218, 592, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing47 = solidW(228, 602, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing48 = solidW(236, 613, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing49 = solidW(244, 625, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing50 = solidW(249, 638, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing51 = solidW(254, 651, 4, 4, SCOPE_RING_SKIN, 3)
+c.tcRing52 = solidW(256, 665, 4, 4, SCOPE_RING_SKIN, 3)
 
 -- cardinal point markers + numbers (1 = boat, CCW)
-c.tcPt2 = solidW(139, 53, 8, 8, SCOPE_RING_SKIN, 3)
-c.tcPt3 = solidW(23, 169, 8, 8, SCOPE_RING_SKIN, 3)
-c.tcPt4 = solidW(139, 285, 8, 8, SCOPE_RING_SKIN, 3)
-c.tcPtN1 = lbl("1", 239, 157, 16, SpotSkin, 14)
-c.tcPtN2 = lbl("2", 149, 63, 16, SpotSkin, 14)
-c.tcPtN3 = lbl("3", 35, 157, 16, SpotSkin, 14)
-c.tcPtN4 = lbl("4", 149, 271, 16, SpotSkin, 14)
-c.tcShip = solidW(254, 168, 10, 10, SHIP_MARK_SKIN, 4)
+c.tcPt2 = solidW(139, 561, 8, 8, SCOPE_RING_SKIN, 3)
+c.tcPt3 = solidW(23, 677, 8, 8, SCOPE_RING_SKIN, 3)
+c.tcPt4 = solidW(139, 793, 8, 8, SCOPE_RING_SKIN, 3)
+c.tcPtN1 = lbl("1", 239, 665, 16, SpotSkin, 14)
+c.tcPtN2 = lbl("2", 149, 571, 16, SpotSkin, 14)
+c.tcPtN3 = lbl("3", 35, 665, 16, SpotSkin, 14)
+c.tcPtN4 = lbl("4", 149, 779, 16, SpotSkin, 14)
+c.tcShip = solidW(254, 676, 10, 10, SHIP_MARK_SKIN, 4)
 
 -- contact blips + datablocks (hook repositions every poll)
 c.tcDot1 = solidW(-300, -300, 5, 5, CONTACT_SKIN, 4)
@@ -410,12 +539,12 @@ c.tcDot12 = solidW(-300, -300, 5, 5, CONTACT_SKIN, 4)
 c.tcLbl12 = lbl("", -300, -300, 64, SpotSkin, 13)
 
 -- side-view angels ladder (2 .. 10 k ft)
-c.lblTwrSvHdr = lbl("ANGELS  ·  2 → 10 k ft", 280, 30, 240, CapSkin, 14)
+c.lblTwrSvHdr = lbl("", 300, 31, 226, MetaSkin, 13)      -- beta70: TOWER summary (inbound / holding)
 c.tcSvBg = solidW(280, 44, 246, 258, SCOPE_BG_SKIN, 1)
-c.tcSvBT = solidW(280, 44, 246, 1, SCOPE_RG_SKIN, 3)
-c.tcSvBB = solidW(280, 302, 246, 1, SCOPE_RG_SKIN, 3)
-c.tcSvBL = solidW(280, 44, 1, 258, SCOPE_RG_SKIN, 3)
-c.tcSvBR = solidW(526, 44, 1, 258, SCOPE_RG_SKIN, 3)
+c.tcSvBT = solidW(280, 44, 246, 1, SCOPE_EDGE_SKIN, 3)
+c.tcSvBB = solidW(280, 302, 246, 1, SCOPE_EDGE_SKIN, 3)
+c.tcSvBL = solidW(280, 44, 1, 258, SCOPE_EDGE_SKIN, 3)
+c.tcSvBR = solidW(526, 44, 1, 258, SCOPE_EDGE_SKIN, 3)
 c.tcSvG1 = solidW(314, 56, 202, 1, SCOPE_LN_SKIN, 2)
 c.tcSvA1 = lbl("10k", 286, 49, 26, RadarLbl, 12)
 c.tcSvG2 = solidW(314, 85, 202, 1, SCOPE_LN_SKIN, 2)
@@ -446,146 +575,150 @@ c.tcSv9 = lbl("", -200, -200, 44, SpotSkin, 14)
 c.tcSv10 = lbl("", -200, -200, 44, SpotSkin, 14)
 
 -- STACK  ·  holding   (C = give Charlie) table
-c.tsHdr = lbl("STACK  ·  holding   (C = give Charlie)", 14, 312, 512, LabelSkin, 18)
-c.tsBT = solidW(14, 332, 512, 1, SCOPE_RG_SKIN, 3)
-c.tsBB = solidW(14, 511, 512, 1, SCOPE_RG_SKIN, 3)
-c.tsBL = solidW(14, 332, 1, 179, SCOPE_RG_SKIN, 3)
-c.tsBR = solidW(526, 332, 1, 179, SCOPE_RG_SKIN, 3)
-c.tsSep = solidW(14, 349, 512, 1, SCOPE_RG_SKIN, 3)
-c.tsV1 = solidW(120, 332, 1, 179, SCOPE_LN_SKIN, 2)
-c.tsV2 = solidW(200, 332, 1, 179, SCOPE_LN_SKIN, 2)
-c.tsV3 = solidW(270, 332, 1, 179, SCOPE_LN_SKIN, 2)
-c.tsV4 = solidW(420, 332, 1, 179, SCOPE_LN_SKIN, 2)
-c.tsH1 = lbl("MODEX", 20, 334, 96, CapSkin, 14)
-c.tsH2 = lbl("ALT", 124, 334, 72, CapSkin, 14)
-c.tsH3 = lbl("GS", 204, 334, 62, CapSkin, 14)
-c.tsH4 = lbl("POINT", 274, 334, 142, CapSkin, 14)
-c.tsH5 = lbl("IN-STK", 424, 334, 52, CapSkin, 14)
-c.tsCell1_1 = lbl("", 20, 352, 96, RowSkinMon, 15)
-c.tsCell1_2 = lbl("", 124, 352, 72, RowSkinMon, 15)
-c.tsCell1_3 = lbl("", 204, 352, 62, RowSkinMon, 15)
-c.tsCell1_4 = lbl("", 274, 352, 142, RowSkinMon, 15)
-c.tsCell1_5 = lbl("", 424, 352, 52, RowSkinMon, 15)
-c.tsBtn1 = btn("C", 480, 350, 40)
+bar("tsHdr", 411, 19)
+c.tsHd  = solidW(15, 433, 511, 16, ZEBRA_SKIN, 1)
+c.tsHdr = lbl("STACK  ·  holding   (C = give Charlie)", 10, 413, 516, SecSkin, 16)
+c.tsBT = solidW(14, 432, 512, 1, TBL_EDGE_SKIN, 3)
+c.tsBB = solidW(14, 611, 512, 1, TBL_EDGE_SKIN, 3)
+c.tsBL = solidW(14, 432, 1, 179, TBL_EDGE_SKIN, 3)
+c.tsBR = solidW(526, 432, 1, 179, TBL_EDGE_SKIN, 3)
+c.tsSep = solidW(14, 449, 512, 1, TBL_EDGE_SKIN, 3)
+c.tsV1 = solidW(120, 432, 1, 179, LINE_SKIN, 2)
+c.tsV2 = solidW(200, 432, 1, 179, LINE_SKIN, 2)
+c.tsV3 = solidW(270, 432, 1, 179, LINE_SKIN, 2)
+c.tsV4 = solidW(420, 432, 1, 179, LINE_SKIN, 2)
+c.tsH1 = lbl("MODEX", 20, 434, 96, HeadSkin, 14)
+c.tsH2 = lbl("ALT", 124, 434, 72, HeadSkin, 14)
+c.tsH3 = lbl("GS", 204, 434, 62, HeadSkin, 14)
+c.tsH4 = lbl("POINT", 274, 434, 142, HeadSkin, 14)
+c.tsH5 = lbl("IN-STK", 424, 434, 52, HeadSkin, 14)
+c.tsCell1_1 = lbl("", 20, 452, 96, RowSkinMon, 15)
+c.tsCell1_2 = lbl("", 124, 452, 72, RowSkinMon, 15)
+c.tsCell1_3 = lbl("", 204, 452, 62, RowSkinMon, 15)
+c.tsCell1_4 = lbl("", 274, 452, 142, RowSkinMon, 15)
+c.tsCell1_5 = lbl("", 424, 452, 52, RowSkinMon, 15)
+c.tsBtn1 = btn("C", 480, 450, 40, SegSmSkin)
 c.tsBtn1.params.bounds.h = S(18)
-c.tsCell2_1 = lbl("", 20, 372, 96, RowSkinMon, 15)
-c.tsCell2_2 = lbl("", 124, 372, 72, RowSkinMon, 15)
-c.tsCell2_3 = lbl("", 204, 372, 62, RowSkinMon, 15)
-c.tsCell2_4 = lbl("", 274, 372, 142, RowSkinMon, 15)
-c.tsCell2_5 = lbl("", 424, 372, 52, RowSkinMon, 15)
-c.tsBtn2 = btn("C", 480, 370, 40)
+c.tsCell2_1 = lbl("", 20, 472, 96, RowSkinMon, 15)
+c.tsCell2_2 = lbl("", 124, 472, 72, RowSkinMon, 15)
+c.tsCell2_3 = lbl("", 204, 472, 62, RowSkinMon, 15)
+c.tsCell2_4 = lbl("", 274, 472, 142, RowSkinMon, 15)
+c.tsCell2_5 = lbl("", 424, 472, 52, RowSkinMon, 15)
+c.tsBtn2 = btn("C", 480, 470, 40, SegSmSkin)
 c.tsBtn2.params.bounds.h = S(18)
-c.tsCell3_1 = lbl("", 20, 392, 96, RowSkinMon, 15)
-c.tsCell3_2 = lbl("", 124, 392, 72, RowSkinMon, 15)
-c.tsCell3_3 = lbl("", 204, 392, 62, RowSkinMon, 15)
-c.tsCell3_4 = lbl("", 274, 392, 142, RowSkinMon, 15)
-c.tsCell3_5 = lbl("", 424, 392, 52, RowSkinMon, 15)
-c.tsBtn3 = btn("C", 480, 390, 40)
+c.tsCell3_1 = lbl("", 20, 492, 96, RowSkinMon, 15)
+c.tsCell3_2 = lbl("", 124, 492, 72, RowSkinMon, 15)
+c.tsCell3_3 = lbl("", 204, 492, 62, RowSkinMon, 15)
+c.tsCell3_4 = lbl("", 274, 492, 142, RowSkinMon, 15)
+c.tsCell3_5 = lbl("", 424, 492, 52, RowSkinMon, 15)
+c.tsBtn3 = btn("C", 480, 490, 40, SegSmSkin)
 c.tsBtn3.params.bounds.h = S(18)
-c.tsCell4_1 = lbl("", 20, 412, 96, RowSkinMon, 15)
-c.tsCell4_2 = lbl("", 124, 412, 72, RowSkinMon, 15)
-c.tsCell4_3 = lbl("", 204, 412, 62, RowSkinMon, 15)
-c.tsCell4_4 = lbl("", 274, 412, 142, RowSkinMon, 15)
-c.tsCell4_5 = lbl("", 424, 412, 52, RowSkinMon, 15)
-c.tsBtn4 = btn("C", 480, 410, 40)
+c.tsCell4_1 = lbl("", 20, 512, 96, RowSkinMon, 15)
+c.tsCell4_2 = lbl("", 124, 512, 72, RowSkinMon, 15)
+c.tsCell4_3 = lbl("", 204, 512, 62, RowSkinMon, 15)
+c.tsCell4_4 = lbl("", 274, 512, 142, RowSkinMon, 15)
+c.tsCell4_5 = lbl("", 424, 512, 52, RowSkinMon, 15)
+c.tsBtn4 = btn("C", 480, 510, 40, SegSmSkin)
 c.tsBtn4.params.bounds.h = S(18)
-c.tsCell5_1 = lbl("", 20, 432, 96, RowSkinMon, 15)
-c.tsCell5_2 = lbl("", 124, 432, 72, RowSkinMon, 15)
-c.tsCell5_3 = lbl("", 204, 432, 62, RowSkinMon, 15)
-c.tsCell5_4 = lbl("", 274, 432, 142, RowSkinMon, 15)
-c.tsCell5_5 = lbl("", 424, 432, 52, RowSkinMon, 15)
-c.tsBtn5 = btn("C", 480, 430, 40)
+c.tsCell5_1 = lbl("", 20, 532, 96, RowSkinMon, 15)
+c.tsCell5_2 = lbl("", 124, 532, 72, RowSkinMon, 15)
+c.tsCell5_3 = lbl("", 204, 532, 62, RowSkinMon, 15)
+c.tsCell5_4 = lbl("", 274, 532, 142, RowSkinMon, 15)
+c.tsCell5_5 = lbl("", 424, 532, 52, RowSkinMon, 15)
+c.tsBtn5 = btn("C", 480, 530, 40, SegSmSkin)
 c.tsBtn5.params.bounds.h = S(18)
-c.tsCell6_1 = lbl("", 20, 452, 96, RowSkinMon, 15)
-c.tsCell6_2 = lbl("", 124, 452, 72, RowSkinMon, 15)
-c.tsCell6_3 = lbl("", 204, 452, 62, RowSkinMon, 15)
-c.tsCell6_4 = lbl("", 274, 452, 142, RowSkinMon, 15)
-c.tsCell6_5 = lbl("", 424, 452, 52, RowSkinMon, 15)
-c.tsBtn6 = btn("C", 480, 450, 40)
+c.tsCell6_1 = lbl("", 20, 552, 96, RowSkinMon, 15)
+c.tsCell6_2 = lbl("", 124, 552, 72, RowSkinMon, 15)
+c.tsCell6_3 = lbl("", 204, 552, 62, RowSkinMon, 15)
+c.tsCell6_4 = lbl("", 274, 552, 142, RowSkinMon, 15)
+c.tsCell6_5 = lbl("", 424, 552, 52, RowSkinMon, 15)
+c.tsBtn6 = btn("C", 480, 550, 40, SegSmSkin)
 c.tsBtn6.params.bounds.h = S(18)
-c.tsCell7_1 = lbl("", 20, 472, 96, RowSkinMon, 15)
-c.tsCell7_2 = lbl("", 124, 472, 72, RowSkinMon, 15)
-c.tsCell7_3 = lbl("", 204, 472, 62, RowSkinMon, 15)
-c.tsCell7_4 = lbl("", 274, 472, 142, RowSkinMon, 15)
-c.tsCell7_5 = lbl("", 424, 472, 52, RowSkinMon, 15)
-c.tsBtn7 = btn("C", 480, 470, 40)
+c.tsCell7_1 = lbl("", 20, 572, 96, RowSkinMon, 15)
+c.tsCell7_2 = lbl("", 124, 572, 72, RowSkinMon, 15)
+c.tsCell7_3 = lbl("", 204, 572, 62, RowSkinMon, 15)
+c.tsCell7_4 = lbl("", 274, 572, 142, RowSkinMon, 15)
+c.tsCell7_5 = lbl("", 424, 572, 52, RowSkinMon, 15)
+c.tsBtn7 = btn("C", 480, 570, 40, SegSmSkin)
 c.tsBtn7.params.bounds.h = S(18)
-c.tsCell8_1 = lbl("", 20, 492, 96, RowSkinMon, 15)
-c.tsCell8_2 = lbl("", 124, 492, 72, RowSkinMon, 15)
-c.tsCell8_3 = lbl("", 204, 492, 62, RowSkinMon, 15)
-c.tsCell8_4 = lbl("", 274, 492, 142, RowSkinMon, 15)
-c.tsCell8_5 = lbl("", 424, 492, 52, RowSkinMon, 15)
-c.tsBtn8 = btn("C", 480, 490, 40)
+c.tsCell8_1 = lbl("", 20, 592, 96, RowSkinMon, 15)
+c.tsCell8_2 = lbl("", 124, 592, 72, RowSkinMon, 15)
+c.tsCell8_3 = lbl("", 204, 592, 62, RowSkinMon, 15)
+c.tsCell8_4 = lbl("", 274, 592, 142, RowSkinMon, 15)
+c.tsCell8_5 = lbl("", 424, 592, 52, RowSkinMon, 15)
+c.tsBtn8 = btn("C", 480, 590, 40, SegSmSkin)
 c.tsBtn8.params.bounds.h = S(18)
 
 -- CHARLIE'D  ·  cleared   (U = undo) table
-c.tdHdr = lbl("CHARLIE'D  ·  cleared   (U = undo)", 14, 519, 512, LabelSkin, 18)
-c.tdBT = solidW(14, 539, 512, 1, SCOPE_RG_SKIN, 3)
-c.tdBB = solidW(14, 658, 512, 1, SCOPE_RG_SKIN, 3)
-c.tdBL = solidW(14, 539, 1, 119, SCOPE_RG_SKIN, 3)
-c.tdBR = solidW(526, 539, 1, 119, SCOPE_RG_SKIN, 3)
-c.tdSep = solidW(14, 556, 512, 1, SCOPE_RG_SKIN, 3)
-c.tdV1 = solidW(120, 539, 1, 119, SCOPE_LN_SKIN, 2)
-c.tdV2 = solidW(200, 539, 1, 119, SCOPE_LN_SKIN, 2)
-c.tdV3 = solidW(270, 539, 1, 119, SCOPE_LN_SKIN, 2)
-c.tdV4 = solidW(420, 539, 1, 119, SCOPE_LN_SKIN, 2)
-c.tdH1 = lbl("MODEX", 20, 541, 96, CapSkin, 14)
-c.tdH2 = lbl("ALT", 124, 541, 72, CapSkin, 14)
-c.tdH3 = lbl("GS", 204, 541, 62, CapSkin, 14)
-c.tdH4 = lbl("POINT", 274, 541, 142, CapSkin, 14)
-c.tdH5 = lbl("IN-STK", 424, 541, 52, CapSkin, 14)
-c.tdCell1_1 = lbl("", 20, 559, 96, RowSkinMon, 15)
-c.tdCell1_2 = lbl("", 124, 559, 72, RowSkinMon, 15)
-c.tdCell1_3 = lbl("", 204, 559, 62, RowSkinMon, 15)
-c.tdCell1_4 = lbl("", 274, 559, 142, RowSkinMon, 15)
-c.tdCell1_5 = lbl("", 424, 559, 52, RowSkinMon, 15)
-c.tdBtn1 = btn("U", 480, 557, 40)
+bar("tdHdr", 618, 19)
+c.tdHd  = solidW(15, 640, 511, 16, ZEBRA_SKIN, 1)
+c.tdHdr = lbl("CHARLIE'D  ·  cleared   (U = undo)", 10, 620, 516, SecSkin, 16)
+c.tdBT = solidW(14, 639, 512, 1, TBL_EDGE_SKIN, 3)
+c.tdBB = solidW(14, 758, 512, 1, TBL_EDGE_SKIN, 3)
+c.tdBL = solidW(14, 639, 1, 119, TBL_EDGE_SKIN, 3)
+c.tdBR = solidW(526, 639, 1, 119, TBL_EDGE_SKIN, 3)
+c.tdSep = solidW(14, 656, 512, 1, TBL_EDGE_SKIN, 3)
+c.tdV1 = solidW(120, 639, 1, 119, LINE_SKIN, 2)
+c.tdV2 = solidW(200, 639, 1, 119, LINE_SKIN, 2)
+c.tdV3 = solidW(270, 639, 1, 119, LINE_SKIN, 2)
+c.tdV4 = solidW(420, 639, 1, 119, LINE_SKIN, 2)
+c.tdH1 = lbl("MODEX", 20, 641, 96, HeadSkin, 14)
+c.tdH2 = lbl("ALT", 124, 641, 72, HeadSkin, 14)
+c.tdH3 = lbl("GS", 204, 641, 62, HeadSkin, 14)
+c.tdH4 = lbl("POINT", 274, 641, 142, HeadSkin, 14)
+c.tdH5 = lbl("IN-STK", 424, 641, 52, HeadSkin, 14)
+c.tdCell1_1 = lbl("", 20, 659, 96, RowSkinMon, 15)
+c.tdCell1_2 = lbl("", 124, 659, 72, RowSkinMon, 15)
+c.tdCell1_3 = lbl("", 204, 659, 62, RowSkinMon, 15)
+c.tdCell1_4 = lbl("", 274, 659, 142, RowSkinMon, 15)
+c.tdCell1_5 = lbl("", 424, 659, 52, RowSkinMon, 15)
+c.tdBtn1 = btn("U", 480, 657, 40, SegSmSkin)
 c.tdBtn1.params.bounds.h = S(18)
-c.tdCell2_1 = lbl("", 20, 579, 96, RowSkinMon, 15)
-c.tdCell2_2 = lbl("", 124, 579, 72, RowSkinMon, 15)
-c.tdCell2_3 = lbl("", 204, 579, 62, RowSkinMon, 15)
-c.tdCell2_4 = lbl("", 274, 579, 142, RowSkinMon, 15)
-c.tdCell2_5 = lbl("", 424, 579, 52, RowSkinMon, 15)
-c.tdBtn2 = btn("U", 480, 577, 40)
+c.tdCell2_1 = lbl("", 20, 679, 96, RowSkinMon, 15)
+c.tdCell2_2 = lbl("", 124, 679, 72, RowSkinMon, 15)
+c.tdCell2_3 = lbl("", 204, 679, 62, RowSkinMon, 15)
+c.tdCell2_4 = lbl("", 274, 679, 142, RowSkinMon, 15)
+c.tdCell2_5 = lbl("", 424, 679, 52, RowSkinMon, 15)
+c.tdBtn2 = btn("U", 480, 677, 40, SegSmSkin)
 c.tdBtn2.params.bounds.h = S(18)
-c.tdCell3_1 = lbl("", 20, 599, 96, RowSkinMon, 15)
-c.tdCell3_2 = lbl("", 124, 599, 72, RowSkinMon, 15)
-c.tdCell3_3 = lbl("", 204, 599, 62, RowSkinMon, 15)
-c.tdCell3_4 = lbl("", 274, 599, 142, RowSkinMon, 15)
-c.tdCell3_5 = lbl("", 424, 599, 52, RowSkinMon, 15)
-c.tdBtn3 = btn("U", 480, 597, 40)
+c.tdCell3_1 = lbl("", 20, 699, 96, RowSkinMon, 15)
+c.tdCell3_2 = lbl("", 124, 699, 72, RowSkinMon, 15)
+c.tdCell3_3 = lbl("", 204, 699, 62, RowSkinMon, 15)
+c.tdCell3_4 = lbl("", 274, 699, 142, RowSkinMon, 15)
+c.tdCell3_5 = lbl("", 424, 699, 52, RowSkinMon, 15)
+c.tdBtn3 = btn("U", 480, 697, 40, SegSmSkin)
 c.tdBtn3.params.bounds.h = S(18)
-c.tdCell4_1 = lbl("", 20, 619, 96, RowSkinMon, 15)
-c.tdCell4_2 = lbl("", 124, 619, 72, RowSkinMon, 15)
-c.tdCell4_3 = lbl("", 204, 619, 62, RowSkinMon, 15)
-c.tdCell4_4 = lbl("", 274, 619, 142, RowSkinMon, 15)
-c.tdCell4_5 = lbl("", 424, 619, 52, RowSkinMon, 15)
-c.tdBtn4 = btn("U", 480, 617, 40)
+c.tdCell4_1 = lbl("", 20, 719, 96, RowSkinMon, 15)
+c.tdCell4_2 = lbl("", 124, 719, 72, RowSkinMon, 15)
+c.tdCell4_3 = lbl("", 204, 719, 62, RowSkinMon, 15)
+c.tdCell4_4 = lbl("", 274, 719, 142, RowSkinMon, 15)
+c.tdCell4_5 = lbl("", 424, 719, 52, RowSkinMon, 15)
+c.tdBtn4 = btn("U", 480, 717, 40, SegSmSkin)
 c.tdBtn4.params.bounds.h = S(18)
-c.tdCell5_1 = lbl("", 20, 639, 96, RowSkinMon, 15)
-c.tdCell5_2 = lbl("", 124, 639, 72, RowSkinMon, 15)
-c.tdCell5_3 = lbl("", 204, 639, 62, RowSkinMon, 15)
-c.tdCell5_4 = lbl("", 274, 639, 142, RowSkinMon, 15)
-c.tdCell5_5 = lbl("", 424, 639, 52, RowSkinMon, 15)
-c.tdBtn5 = btn("U", 480, 637, 40)
+c.tdCell5_1 = lbl("", 20, 739, 96, RowSkinMon, 15)
+c.tdCell5_2 = lbl("", 124, 739, 72, RowSkinMon, 15)
+c.tdCell5_3 = lbl("", 204, 739, 62, RowSkinMon, 15)
+c.tdCell5_4 = lbl("", 274, 739, 142, RowSkinMon, 15)
+c.tdCell5_5 = lbl("", 424, 739, 52, RowSkinMon, 15)
+c.tdBtn5 = btn("U", 480, 737, 40, SegSmSkin)
 c.tdBtn5.params.bounds.h = S(18)
 
 -- COMMENCING  ·  past point 3 table
 c.tmHdr = lbl("COMMENCING  ·  past point 3", 14, 666, 512, LabelSkin, 18)
-c.tmBT = solidW(14, 686, 512, 1, SCOPE_RG_SKIN, 3)
-c.tmBB = solidW(14, 805, 512, 1, SCOPE_RG_SKIN, 3)
-c.tmBL = solidW(14, 686, 1, 119, SCOPE_RG_SKIN, 3)
-c.tmBR = solidW(526, 686, 1, 119, SCOPE_RG_SKIN, 3)
-c.tmSep = solidW(14, 703, 512, 1, SCOPE_RG_SKIN, 3)
-c.tmV1 = solidW(120, 686, 1, 119, SCOPE_LN_SKIN, 2)
-c.tmV2 = solidW(200, 686, 1, 119, SCOPE_LN_SKIN, 2)
-c.tmV3 = solidW(270, 686, 1, 119, SCOPE_LN_SKIN, 2)
-c.tmV4 = solidW(420, 686, 1, 119, SCOPE_LN_SKIN, 2)
-c.tmH1 = lbl("MODEX", 20, 688, 96, CapSkin, 14)
-c.tmH2 = lbl("ALT", 124, 688, 72, CapSkin, 14)
-c.tmH3 = lbl("GS", 204, 688, 62, CapSkin, 14)
-c.tmH4 = lbl("POINT", 274, 688, 142, CapSkin, 14)
-c.tmH5 = lbl("IN-STK", 424, 688, 52, CapSkin, 14)
+c.tmBT = solidW(14, 686, 512, 1, TBL_EDGE_SKIN, 3)
+c.tmBB = solidW(14, 805, 512, 1, TBL_EDGE_SKIN, 3)
+c.tmBL = solidW(14, 686, 1, 119, TBL_EDGE_SKIN, 3)
+c.tmBR = solidW(526, 686, 1, 119, TBL_EDGE_SKIN, 3)
+c.tmSep = solidW(14, 703, 512, 1, TBL_EDGE_SKIN, 3)
+c.tmV1 = solidW(120, 686, 1, 119, LINE_SKIN, 2)
+c.tmV2 = solidW(200, 686, 1, 119, LINE_SKIN, 2)
+c.tmV3 = solidW(270, 686, 1, 119, LINE_SKIN, 2)
+c.tmV4 = solidW(420, 686, 1, 119, LINE_SKIN, 2)
+c.tmH1 = lbl("MODEX", 20, 688, 96, HeadSkin, 14)
+c.tmH2 = lbl("ALT", 124, 688, 72, HeadSkin, 14)
+c.tmH3 = lbl("GS", 204, 688, 62, HeadSkin, 14)
+c.tmH4 = lbl("POINT", 274, 688, 142, HeadSkin, 14)
+c.tmH5 = lbl("IN-STK", 424, 688, 52, HeadSkin, 14)
 c.tmCell1_1 = lbl("", 20, 706, 96, RowSkinMon, 15)
 c.tmCell1_2 = lbl("", 124, 706, 72, RowSkinMon, 15)
 c.tmCell1_3 = lbl("", 204, 706, 62, RowSkinMon, 15)
@@ -618,19 +751,20 @@ c.tmCell5_5 = lbl("", 424, 786, 52, RowSkinMon, 15)
 -- of the 700-1600 ft band — the commence→break descent gap + the 1200 ft SPIN
 -- pattern.  X = range from Mother (0..4 nm), Y = altitude; reference lines at
 -- 1.5k (band top), 1.2k (spin), 800 (pattern).  Hook plots dots + modex.
-c.lvlHdr = lbl("LEVEL-OFF  ·  commence -> break  ·  spin 1.2k", 14, 666, 440, LabelSkin, 18)
-c.lvlBg = solidW(14, 686, 512, 98, SCOPE_BG_SKIN, 1)
-c.lvlBT = solidW(14, 686, 512, 1, SCOPE_RG_SKIN, 3)
-c.lvlBB = solidW(14, 784, 512, 1, SCOPE_RG_SKIN, 3)
-c.lvlBL = solidW(14, 686, 1, 98, SCOPE_RG_SKIN, 3)
-c.lvlBR = solidW(526, 686, 1, 98, SCOPE_RG_SKIN, 3)
-c.lvlL15 = solidW(15, 695, 511, 1, SCOPE_LN_SKIN, 2)
-c.lvlL12 = solidW(15, 722, 511, 1, SCOPE_LN_SKIN, 2)
-c.lvlL08 = solidW(15, 757, 511, 1, SCOPE_RING_SKIN, 2)
-c.lvlC15 = lbl("1.5k", 18, 687, 40, RadarLbl, 12)
-c.lvlC12 = lbl("1.2k SPIN", 18, 714, 80, RadarLbl, 12)
-c.lvlC08 = lbl("800 PATTERN", 18, 749, 100, RadarLbl, 12)
-c.lvlCR  = lbl("range ->  0 .. 4 nm from Mother", 336, 771, 186, RadarLbl, 12)
+bar("lvlHdr", 765, 19)
+c.lvlHdr = lbl("LEVEL-OFF  ·  commence -> break  ·  spin 1.2k", 10, 767, 516, SecSkin, 16)
+c.lvlBg = solidW(14, 786, 512, 98, SCOPE_BG_SKIN, 1)
+c.lvlBT = solidW(14, 786, 512, 1, SCOPE_EDGE_SKIN, 3)
+c.lvlBB = solidW(14, 884, 512, 1, SCOPE_EDGE_SKIN, 3)
+c.lvlBL = solidW(14, 786, 1, 98, SCOPE_EDGE_SKIN, 3)
+c.lvlBR = solidW(526, 786, 1, 98, SCOPE_EDGE_SKIN, 3)
+c.lvlL15 = solidW(15, 795, 511, 1, SCOPE_LN_SKIN, 2)
+c.lvlL12 = solidW(15, 822, 511, 1, SCOPE_LN_SKIN, 2)
+c.lvlL08 = solidW(15, 857, 511, 1, SCOPE_RING_SKIN, 2)
+c.lvlC15 = lbl("1.5k", 18, 787, 40, RadarLbl, 12)
+c.lvlC12 = lbl("1.2k SPIN", 18, 814, 80, RadarLbl, 12)
+c.lvlC08 = lbl("800 PATTERN", 18, 849, 100, RadarLbl, 12)
+c.lvlCR  = lbl("range ->  0 .. 4 nm from Mother", 322, 871, 200, RadarLbl, 12)
 for i = 1, 8 do
     c["lvlDot" .. i] = solidW(-300, -300, 5, 5, CONTACT_SKIN, 4)
     c["lvlLbl" .. i] = lbl("", -300, -300, 64, SpotSkin, 13)
@@ -638,14 +772,15 @@ end
 
 -- ============================================================== MARSHALL TAB ==
 -- v1.3-beta16: solid dot rings + one marshal call + MOTHER info + stack + table
-c.lblMarshallHdr = lbl("CCZ TRACKER  ·  60 nm", PAD, 30, W - PAD*2, LabelSkin, 20)
+bar("marTop", 32, 20)
+c.lblMarshallHdr = lbl("CCZ TRACKER  ·  60 nm", 10, 35, 400, SecSkin, 16)
 
 -- scope field + border
 c.mScope = solidW(16, 54, 508, 304, SCOPE_BG_SKIN, 1)
-c.mBordT = solidW(16, 54, 508, 2, SCOPE_RG_SKIN, 3)
-c.mBordB = solidW(16, 358, 508, 2, SCOPE_RG_SKIN, 3)
-c.mBordL = solidW(16, 54, 2, 304, SCOPE_RG_SKIN, 3)
-c.mBordR = solidW(524, 54, 2, 304, SCOPE_RG_SKIN, 3)
+c.mBordT = solidW(16, 54, 508, 2, SCOPE_EDGE_SKIN, 3)
+c.mBordB = solidW(16, 358, 508, 2, SCOPE_EDGE_SKIN, 3)
+c.mBordL = solidW(16, 54, 2, 304, SCOPE_EDGE_SKIN, 3)
+c.mBordR = solidW(524, 54, 2, 304, SCOPE_EDGE_SKIN, 3)
 
 -- crosshair (plain rects)
 c.mCrossV = solidW(270, 58, 1, 296, SCOPE_LN_SKIN, 2)
@@ -1002,6 +1137,21 @@ do
   }
 end
 
+-- Saved Games copy of the same image (picture element; the hook points it at
+-- <Saved Games>\Scripts\Hooks at runtime when the install copy is missing).
+c.mScopeImgSG = {
+  ["params"] = { ["bounds"] = { ["x"]=S(16), ["y"]=S(54), ["w"]=S(508), ["h"]=S(304) },
+    ["enabled"] = true, ["visible"] = false, ["zindex"] = 3, ["text"] = "", ["tooltip"] = "" },
+  ["skin"] = { ["params"] = { ["name"] = "staticSkin" }, ["states"] = { ["released"] = { [1] = { ["picture"] = {
+    ["color"] = "0xffffffff",
+    ["file"] = "bazar\\temptextures\\missing_texture_highvis.bmp",
+    ["horzAlign"] = { ["type"] = "stretch" },
+    ["vertAlign"] = { ["type"] = "stretch" },
+    ["resizeToFill"] = false,
+  } } } } },
+  ["type"] = "Static",
+}
+
 -- own-ship marker (neutral square) + BRC heading vector dots.
 -- The scope is north-up; the heading vector (hook-positioned dots from
 -- centre outward along the ship BRC) shows which way the boat points,
@@ -1020,8 +1170,8 @@ c.lblBrcTip = lbl("", -300, -300, 60, CarrierMark, 12)
 c.lblMR20 = lbl("10", 274, 179, 20, RadarLbl, 12)
 c.lblMR40 = lbl("25", 274, 142, 20, RadarLbl, 12)
 c.lblMR60 = lbl("50", 274, 85, 20, RadarLbl, 12)
-c.lblMRN  = lbl("N", 266, 42, 14, RadarLbl, 12)
-c.lblMRS  = lbl("S", 266, 356, 14, RadarLbl, 12)
+c.lblMRN  = lbl("N", 275, 58, 14, RadarLbl, 12)
+c.lblMRS  = lbl("S", 275, 342, 14, RadarLbl, 12)
 c.lblMRE  = lbl("E", 424, 198, 14, RadarLbl, 12)
 c.lblMRW  = lbl("W", 106, 198, 14, RadarLbl, 12)
 
@@ -1033,95 +1183,106 @@ for i = 1, 12 do
     c["mvec" .. i .. "a"] = solidW(-300, -300, 3, 3, CONTACT_SKIN, 4)
     c["mvec" .. i .. "b"] = solidW(-300, -300, 3, 3, CONTACT_SKIN, 4)
 end
+-- jets inside 8 nm (overhead stack / pattern): small dots + one count label (beta69)
+for i = 1, 16 do
+    c["cczNear" .. i] = solidW(-300, -300, 3, 3, CONTACT_SKIN, 4)
+end
+c.lblCczNear = lbl("", -300, -300, 96, SpotSkin, 13)
 
 -- ── radio readout (one scripted marshal call) ─────────────────────
-c.lblMarRadioHdr = lbl("RADIO READOUT", PAD, 360, W - PAD*2, LabelSkin, 18)
+bar("lblMarRadioHdr", 361, 19)
+c.lblMarRadioHdr = lbl("RADIO READOUT", 10, 363, W - 20, SecSkin, 16)
 local CallSkin = mkLabelSkin("0xd8e0c8ff", 15)
 for i = 1, 5 do
-    c["rowMarCall" .. i] = lbl("", PAD + 2, 382 + (i-1)*17, W - PAD*2 - 2, CallSkin, 17)
+    c["rowMarCall" .. i] = lbl("", 10, 382 + (i-1)*17, W - PAD*2 - 2, CallSkin, 17)
 end
 
 -- ── MOTHER (boat info) ────────────────────────────────────────────
-c.lblMotherHdr = lbl("MOTHER", PAD, 466, W - PAD*2, LabelSkin, 18)
-c.lblBoat1 = lbl("BRC ---   FB ---   ALT --.--", PAD, 488, W - PAD*2, ValueSkin, 18)
-c.lblBoat2 = lbl("WIND ---/-- kt   ACROSS DECK --", PAD, 508, W - PAD*2, ValueSkin, 18)
+bar("lblMotherHdr", 465, 19)
+c.lblMotherHdr = lbl("MOTHER", 10, 467, W - 20, SecSkin, 16)
+c.lblBoat1 = lbl("BRC ---   FB ---   ALT --.--", 10, 488, W - PAD*2, ValueSkin, 18)
+c.lblBoat2 = lbl("WIND ---/-- kt   ACROSS DECK --", 10, 508, W - PAD*2, ValueSkin, 18)
 
 -- ── marshal stack (left) — bordered angels grid (beta31: matches the
 --    assignment-table look on the right; angels in a left column, holding
 --    modexes in the main column, rung dividers between angels). ──────────
-c.lblMarStackHdr = lbl("STACK  ·  angels", PAD, 532, 220, LabelSkin, 18)
-c.sBoxT   = solidW( 96, 560, 136,   1, SCOPE_RG_SKIN, 3)
-c.sBoxB   = solidW( 96, 808, 137,   1, SCOPE_RG_SKIN, 3)
-c.sBoxL   = solidW( 96, 560,   1, 248, SCOPE_RG_SKIN, 3)
-c.sBoxR   = solidW(232, 560,   1, 249, SCOPE_RG_SKIN, 3)
-c.sBoxSep = solidW( 96, 578, 136,   1, SCOPE_RG_SKIN, 3)
-c.sBoxV   = solidW(130, 560,   1, 248, SCOPE_LN_SKIN, 2)
-c.lblStkH1 = lbl("ANG",     100, 562,  28, CapSkin, 12)
-c.lblStkH2 = lbl("HOLDING", 134, 562,  96, CapSkin, 12)
+bar("marStk", 530, 19)
+c.sBoxHd = solidW(97, 561, 135, 17, ZEBRA_SKIN, 1)
+c.mTblHd = solidW(281, 553, 247, 16, ZEBRA_SKIN, 1)
+c.lblMarStackHdr = lbl("STACK  ·  angels", 10, 532, 220, SecSkin, 16)
+c.sBoxT   = solidW( 96, 560, 136,   1, TBL_EDGE_SKIN, 3)
+c.sBoxB   = solidW( 96, 808, 137,   1, TBL_EDGE_SKIN, 3)
+c.sBoxL   = solidW( 96, 560,   1, 248, TBL_EDGE_SKIN, 3)
+c.sBoxR   = solidW(232, 560,   1, 249, TBL_EDGE_SKIN, 3)
+c.sBoxSep = solidW( 96, 578, 136,   1, TBL_EDGE_SKIN, 3)
+c.sBoxV   = solidW(130, 560,   1, 248, LINE_SKIN, 2)
+c.lblStkH1 = lbl("ANG",     100, 562,  28, HeadSkin, 12)
+c.lblStkH2 = lbl("HOLDING", 134, 562,  96, HeadSkin, 12)
 -- angels rows 7 (top) .. 2 (bottom), 38 px each; 5 dividers between them
 c.lblStkA7 = lbl("7", 104, 586, 22, RadarLbl, 13)
-c.sRung2   = solidW(96, 616, 136, 1, SCOPE_LN_SKIN, 2)
+c.sRung2   = solidW(96, 616, 136, 1, LINE_SKIN, 2)
 c.lblStkA6 = lbl("6", 104, 624, 22, RadarLbl, 13)
-c.sRung3   = solidW(96, 654, 136, 1, SCOPE_LN_SKIN, 2)
+c.sRung3   = solidW(96, 654, 136, 1, LINE_SKIN, 2)
 c.lblStkA5 = lbl("5", 104, 662, 22, RadarLbl, 13)
-c.sRung4   = solidW(96, 692, 136, 1, SCOPE_LN_SKIN, 2)
+c.sRung4   = solidW(96, 692, 136, 1, LINE_SKIN, 2)
 c.lblStkA4 = lbl("4", 104, 700, 22, RadarLbl, 13)
-c.sRung5   = solidW(96, 730, 136, 1, SCOPE_LN_SKIN, 2)
+c.sRung5   = solidW(96, 730, 136, 1, LINE_SKIN, 2)
 c.lblStkA3 = lbl("3", 104, 738, 22, RadarLbl, 13)
-c.sRung6   = solidW(96, 768, 136, 1, SCOPE_LN_SKIN, 2)
+c.sRung6   = solidW(96, 768, 136, 1, LINE_SKIN, 2)
 c.lblStkA2 = lbl("2", 104, 776, 22, RadarLbl, 13)
 for i = 1, 12 do
     c["stkSlot" .. i] = lbl("", -300, -300, 92, SpotSkin, 13)
 end
 
 -- ── marshal assignment TABLE (right, bordered grid) ───────────────
-c.lblMTblHdr = lbl("MARSHAL STACK  ·  auto-assigned", 238, 532, 290, LabelSkin, 16)
-c.mTblBT = solidW(238, 552, 290, 1, SCOPE_RG_SKIN, 3)
-c.mTblBB = solidW(238, 790, 291, 1, SCOPE_RG_SKIN, 3)
-c.mTblBL = solidW(238, 552, 1, 238, SCOPE_RG_SKIN, 3)
-c.mTblBR = solidW(528, 552, 1, 239, SCOPE_RG_SKIN, 3)
-c.mTblHL = solidW(238, 569, 290, 1, SCOPE_RG_SKIN, 3)
-c.mTblV1 = solidW(300, 552, 1, 238, SCOPE_LN_SKIN, 2)
-c.mTblV2 = solidW(344, 552, 1, 238, SCOPE_LN_SKIN, 2)
-c.mTblV3 = solidW(386, 552, 1, 238, SCOPE_LN_SKIN, 2)
-c.mTblV4 = solidW(426, 552, 1, 238, SCOPE_LN_SKIN, 2)
-c.mTblV5 = solidW(464, 552, 1, 238, SCOPE_LN_SKIN, 2)
-c.lblMTh1 = lbl("MODEX", 242, 555, 62, CapSkin, 14)
-c.lblMTh2 = lbl("ALT", 304, 555, 44, CapSkin, 14)
-c.lblMTh3 = lbl("RNG", 348, 555, 42, CapSkin, 14)
-c.lblMTh4 = lbl("BRG", 390, 555, 40, CapSkin, 14)
-c.lblMTh5 = lbl("ANG", 430, 555, 38, CapSkin, 14)
-c.lblMTh6 = lbl("EAT", 468, 555, 64, CapSkin, 14)
+c.lblMTblHdr = lbl("MARSHAL STACK  ·  auto-assigned", 280, 532, 248, SecSkin, 16)
+c.mTblBT = solidW(280, 552, 248, 1, TBL_EDGE_SKIN, 3)
+c.mTblBB = solidW(280, 790, 249, 1, TBL_EDGE_SKIN, 3)
+c.mTblBL = solidW(280, 552, 1, 238, TBL_EDGE_SKIN, 3)
+c.mTblBR = solidW(528, 552, 1, 239, TBL_EDGE_SKIN, 3)
+c.mTblHL = solidW(280, 569, 248, 1, TBL_EDGE_SKIN, 3)
+c.mTblV1 = solidW(334, 552, 1, 238, LINE_SKIN, 2)
+c.mTblV2 = solidW(372, 552, 1, 238, LINE_SKIN, 2)
+c.mTblV3 = solidW(408, 552, 1, 238, LINE_SKIN, 2)
+c.mTblV4 = solidW(446, 552, 1, 238, LINE_SKIN, 2)
+c.mTblV5 = solidW(476, 552, 1, 238, LINE_SKIN, 2)
+c.lblMTh1 = lbl("MODEX", 284, 555, 48, HeadSkin, 14)
+c.lblMTh2 = lbl("ALT", 338, 555, 32, HeadSkin, 14)
+c.lblMTh3 = lbl("RNG", 376, 555, 30, HeadSkin, 14)
+c.lblMTh4 = lbl("BRG", 412, 555, 32, HeadSkin, 14)
+c.lblMTh5 = lbl("ANG", 449, 555, 27, HeadSkin, 14)
+c.lblMTh6 = lbl("EAT", 480, 555, 46, HeadSkin, 14)
 -- per-cell labels (hook fills text per column)
-local _cx = {242, 304, 348, 390, 430, 468}
+local _cx = {284, 338, 376, 412, 450, 480}
 for r = 1, 13 do
   for ccol = 1, 6 do
     c["mCell" .. r .. "_" .. ccol] = lbl("", _cx[ccol], 569+(r-1)*17+2, 48, RowSkinMon, 15)
   end
 end
 
-c.lblMarStatus = lbl("(no inbound traffic)", PAD, 808, 238, CapSkin, 16)
+c.lblMarStatus = lbl("(no inbound traffic)", 280, 792, 248, CapSkin, 16)
 
 -- beta43: live weather blurb (matches the mission) + TURN INTO WIND, both
 -- relocated from the CARRIER tab so marshal control is all in one place.
-c.lblMarWx = lbl("WX: --", 250, 808, W - 250 - PAD, CapSkin, 14)
-c.lblWind  = lbl("INTO WIND", PAD, 832, 86, LabelSkin, 14)
-local wb = 46
-c.btnWindStop = btn("Stop", 100 + (wb+4)*0, 830, wb)
-c.btnWind30m  = btn("30m",  100 + (wb+4)*1, 830, wb)
-c.btnWind60m  = btn("60m",  100 + (wb+4)*2, 830, wb)
-c.btnWind90m  = btn("90m",  100 + (wb+4)*3, 830, wb)
-c.btnWind2h   = btn("2h",   100 + (wb+4)*4, 830, wb)
-c.btnWind4h   = btn("4h",   100 + (wb+4)*5, 830, wb)
-c.btnWind8h   = btn("8h",   100 + (wb+4)*6, 830, wb)
-
--- recovery CASE selector + marshal-stack broadcast (moved here from the
--- removed CARRIER tab in beta44).
-c.lblMarCaseHdr = lbl("CASE", PAD, 864, 38, CapSkin, 16)
-c.btnCaseM1 = btn("CASE I",   48,  862, 104)
-c.btnCaseM2 = btn("CASE II",  156, 862, 104)
-c.btnCaseM3 = btn("CASE III", 264, 862, 104)
-c.btnMarshalBroadcast = btn("BROADCAST", 374, 862, W - 374 - PAD)
+c.lblMarWx = lbl("WX: --", 280, 809, 250, CapSkin, 14)
+-- beta63 control dock: wind + case as contiguous segmented rows on a card
+c.marDockBg = solidW(2, 826, W - 4, 63, CARD_BG_SKIN, 1)
+c.marDockLn = solidW(2, 826, W - 4, 1, LINE_SKIN, 2)
+c.lblWind  = lbl("INTO WIND", 10, 838, 86, HeadSkin, 14)
+local wb = 60
+c.btnWindStop = btn("STOP", 100 + wb*0, 832, wb)
+c.btnWind30m  = btn("30m",  100 + wb*1, 832, wb)
+c.btnWind60m  = btn("60m",  100 + wb*2, 832, wb)
+c.btnWind90m  = btn("90m",  100 + wb*3, 832, wb)
+c.btnWind2h   = btn("2h",   100 + wb*4, 832, wb)
+c.btnWind4h   = btn("4h",   100 + wb*5, 832, wb)
+c.btnWind8h   = btn("8h",   100 + wb*6, 832, wb)
+-- recovery CASE selector (the hook lights the active one) + stack broadcast
+c.lblMarCaseHdr = lbl("CASE", 10, 867, 60, HeadSkin, 14)
+c.btnCaseM1 = btn("CASE I",   100, 861, 90)
+c.btnCaseM2 = btn("CASE II",  190, 861, 90)
+c.btnCaseM3 = btn("CASE III", 280, 861, 90)
+c.btnMarshalBroadcast = btn("BROADCAST", 380, 861, 140)
 
 
 -- ============================================================= DECKBOSS TAB ==
@@ -1132,15 +1293,15 @@ c.btnMarshalBroadcast = btn("BROADCAST", 374, 862, W - 374 - PAD)
 -- via load-time bkg.file (placed in the DCS install by the LSO patch); if it
 -- isn't there the hook shows a hint and the ON DECK list still works.
 
-c.lblDbHdr = lbl("DECK VIEW  ·  overhead  ·  BOW = left", PAD, 30, W - PAD*2, LabelSkin, 18)
+secBar("lblDbHdr", "DECK VIEW", 32, "bow left  ·  island top")
 
 -- deck-area frame + "no image" hint (sit UNDER the image; covered when it loads)
-c.dbBg   = solidW( 10,  54, 520, 139, SCOPE_BG_SKIN, 1)
-c.dbBT   = solidW( 10,  54, 520,   1, SCOPE_RG_SKIN, 2)
-c.dbBB   = solidW( 10, 193, 520,   1, SCOPE_RG_SKIN, 2)
-c.dbBL   = solidW( 10,  54,   1, 139, SCOPE_RG_SKIN, 2)
-c.dbBR   = solidW(530,  54,   1, 139, SCOPE_RG_SKIN, 2)
-c.lblDbImgHint = lbl("deck image not installed — run the LSO patch (Enable-LsoTools)",
+c.dbBg   = solidW( 10,  54, 520, 139, DECK_BG_SKIN, 1)
+c.dbBT   = solidW( 10,  54, 520,   1, LINE_SKIN, 2)
+c.dbBB   = solidW( 10, 193, 520,   1, LINE_SKIN, 2)
+c.dbBL   = solidW( 10,  54,   1, 139, LINE_SKIN, 2)
+c.dbBR   = solidW(530,  54,   1, 139, LINE_SKIN, 2)
+c.lblDbImgHint = lbl("deck image missing — reinstall CarrierGUI (deck_overhead.tga)",
                      20, 116, 500, CapSkin, 14)
 
 -- top-down deck image (load-time bkg.file; hook gates visibility on the TGA)
@@ -1160,6 +1321,21 @@ do
     ["type"] = "Static",
   }
 end
+
+-- Saved Games copy of the same image (picture element; the hook points it at
+-- <Saved Games>\Scripts\Hooks at runtime when the install copy is missing).
+c.dbImgSG = {
+  ["params"] = { ["bounds"] = { ["x"]=S(10), ["y"]=S(54), ["w"]=S(520), ["h"]=S(139) },
+    ["enabled"] = true, ["visible"] = false, ["zindex"] = 3, ["text"] = "", ["tooltip"] = "" },
+  ["skin"] = { ["params"] = { ["name"] = "staticSkin" }, ["states"] = { ["released"] = { [1] = { ["picture"] = {
+    ["color"] = "0xffffffff",
+    ["file"] = "bazar\\temptextures\\missing_texture_highvis.bmp",
+    ["horzAlign"] = { ["type"] = "stretch" },
+    ["vertAlign"] = { ["type"] = "stretch" },
+    ["resizeToFill"] = false,
+  } } } } },
+  ["type"] = "Static",
+}
 
 -- Aircraft pool — cyan blip + a DATABLOCK with its own dark backing so the
 -- modex stays readable over the busy multicolor deck (text never fights the
@@ -1189,50 +1365,57 @@ for i = 1, 56 do
     c["congaDot" .. i] = solidW(-300, -300, 8, 8, CONGA_SKIN, 5)
 end
 
--- ON DECK summary list (one line per aircraft, below the deck image).
-c.lblDbOnDeckHdr  = lbl("ON DECK",                                  PAD, 206, W - PAD*2, LabelSkin, 18)
-c.lblDbOnDeckCols = lbl("  MODEX     ALONG       ACROSS     ZONE",  PAD, 226, W - PAD*2, CapSkin,   14)
+-- ON DECK table (beta62): real columns — one label per cell so the columns
+-- line up whatever the font does — on alternating row shading.
+secBar("lblDbOnDeckHdr", "ON DECK", 200, "")
+local DB_COLX = { M = 12, A = 110, X = 220, Z = 330 }
+local DB_COLW = { M = 90, A = 100, X = 100, Z = 196 }
+c.dbColM = lbl("MODEX",  DB_COLX.M, 224, DB_COLW.M, HeadSkin, 14)
+c.dbColA = lbl("ALONG",  DB_COLX.A, 224, DB_COLW.A, HeadSkin, 14)
+c.dbColX = lbl("ACROSS", DB_COLX.X, 224, DB_COLW.X, HeadSkin, 14)
+c.dbColZ = lbl("ZONE",   DB_COLX.Z, 224, DB_COLW.Z, HeadSkin, 14)
 for i = 1, 10 do
-    c["rowDbOnDeck" .. i] = lbl("", PAD, 244 + (i-1)*15, W - PAD*2, RowSkinMon, 15)
+    local ry = 242 + (i - 1) * 16
+    if i % 2 == 0 then c["dbZ" .. i] = solidW(2, ry, W - 4, 16, ZEBRA_SKIN, 1) end
+    c["dbR" .. i .. "M"] = lbl("", DB_COLX.M, ry + 1, DB_COLW.M, CellSkin, 15)
+    c["dbR" .. i .. "A"] = lbl("", DB_COLX.A, ry + 1, DB_COLW.A, CellSkin, 15)
+    c["dbR" .. i .. "X"] = lbl("", DB_COLX.X, ry + 1, DB_COLW.X, CellSkin, 15)
+    c["dbR" .. i .. "Z"] = lbl("", DB_COLX.Z, ry + 1, DB_COLW.Z, CellSkin, 15)
 end
 
--- Conga toggle — label vertically centred against the button row.
-c.lblDbCongaState = lbl("CONGA LINE:  OFF", PAD, 410, 200, ValueSkin, 20)
-c.btnDbConga      = btn("TOGGLE CONGA",     226, 406, 150)
-c.lblDbCongaHint  = lbl("(amber taxi path over the deck — preferred respot flow)",
-                        PAD, 436, W - PAD*2, CapSkin, 16)
+-- Conga line: OFF | ON pair (the hook lights the current one).
+c.lblDbCongaCap  = lbl("CONGA LINE", 10, 417, 86, HeadSkin, 14)
+c.btnDbCongaOff  = btn("OFF", 100, 410, 52, SegSkin)
+c.btnDbCongaOn   = btn("ON",  152, 410, 52, SegSkin)
+c.lblDbCongaHint = lbl("preferred respot flow, drawn over the deck", 216, 417, 310, HeadSkin, 14)
 
--- SHIP SYSTEMS (deck boss owns the deck: lights + recovery beacons).
--- Two columns on a shared 32-px row grid so both sides line up:
---   left  = deck/hull lights      right = TACAN / ICLS / LINK4 / ACLS
-c.lblDbSysHdr = lbl("SHIP SYSTEMS", PAD, 466, W - PAD*2, LabelSkin, 18)
+-- SHIP SYSTEMS: two cards.  The lit choice is the LAST ONE COMMANDED from this
+-- panel (the ship's real state is not readable on servers without the bridge).
+secBar("lblDbSysHdr", "SHIP SYSTEMS", 446, "last commanded")
 
-local sy = 492                 -- first shared row
-local ROWSTEP = BTN_H + PAD    -- 32
+card("cardLt", 6, 472, 260, 150)
+c.lblLights         = lbl("DECK LIGHTS", 14, 479, 120, HeadSkin, 14)
+c.btnLightsOff      = btn("OFF",       14, 498, 120, SegSkin)
+c.btnLightsAuto     = btn("AUTO",     134, 498, 120, SegSkin)
+c.btnLightsNav      = btn("NAV",       14, 538, 120, SegSkin)
+c.btnLightsLaunch   = btn("LAUNCH",   134, 538, 120, SegSkin)
+c.btnLightsRecovery = btn("RECOVERY",  14, 578, 240, SegSkin)
 
--- left column: deck/hull lights (caption sits on the row above its grid)
-c.lblLights         = lbl("LIGHTS", PAD, sy - 2, 120, CapSkin, 14)
-c.btnLightsOff      = btn("Off",      PAD + (BTN_W+PAD)*0, sy + 16)
-c.btnLightsAuto     = btn("Auto",     PAD + (BTN_W+PAD)*1, sy + 16)
-c.btnLightsNav      = btn("Nav",      PAD + (BTN_W+PAD)*0, sy + 16 + ROWSTEP)
-c.btnLightsLaunch   = btn("Launch",   PAD + (BTN_W+PAD)*1, sy + 16 + ROWSTEP)
-c.btnLightsRecovery = btn("Recovery", PAD,                 sy + 16 + ROWSTEP*2, BTN_W*2 + PAD)
-
--- right column: beacons — labels vertically centred on each button row
-local rx  = 290
-local rbx = rx + 70
-c.lblTacan   = lbl("TACAN",  rx, sy + 16 + 6, 64, CapSkin, 14)
-c.btnTacanOn  = btn("On",  rbx + (BTN_W+PAD)*0, sy + 16)
-c.btnTacanOff = btn("Off", rbx + (BTN_W+PAD)*1, sy + 16)
-c.lblIcls    = lbl("ICLS",   rx, sy + 16 + ROWSTEP + 6, 64, CapSkin, 14)
-c.btnIclsOn   = btn("On",  rbx + (BTN_W+PAD)*0, sy + 16 + ROWSTEP)
-c.btnIclsOff  = btn("Off", rbx + (BTN_W+PAD)*1, sy + 16 + ROWSTEP)
-c.lblLink4   = lbl("LINK 4", rx, sy + 16 + ROWSTEP*2 + 6, 64, CapSkin, 14)
-c.btnLink4On  = btn("On",  rbx + (BTN_W+PAD)*0, sy + 16 + ROWSTEP*2)
-c.btnLink4Off = btn("Off", rbx + (BTN_W+PAD)*1, sy + 16 + ROWSTEP*2)
-c.lblAcls    = lbl("ACLS",   rx, sy + 16 + ROWSTEP*3 + 6, 64, CapSkin, 14)
-c.btnAclsOn   = btn("On",  rbx + (BTN_W+PAD)*0, sy + 16 + ROWSTEP*3)
-c.btnAclsOff  = btn("Off", rbx + (BTN_W+PAD)*1, sy + 16 + ROWSTEP*3)
+card("cardBc", 274, 472, 260, 150)
+c.lblBeacons = lbl("BEACONS", 282, 479, 120, HeadSkin, 14)
+local function beacon(key, text, row)
+    local by = 498 + row * 30
+    -- beta69: one RESTART button (off, two seconds, on again) instead of ON / OFF.
+    -- The little light is lit only while the beacon is off during a restart.
+    c["led" .. key .. "Off"] = solidW(284, by + 9, 8, 8, LED_OFF_SKIN, 3)
+    c["led" .. key .. "On"]  = solidW(284, by + 9, 8, 8, LED_ON_SKIN, 4)   -- hook shows while restarting
+    c["lbl" .. key]          = lbl(text, 300, by + 5, 100, CellSkin, 16)
+    c["btn" .. key .. "Restart"] = btn("RESTART", 422, by, 104, SegSkin)
+end
+beacon("Tacan", "TACAN",  0)
+beacon("Icls",  "ICLS",   1)
+beacon("Link4", "LINK 4", 2)
+beacon("Acls",  "ACLS",   3)
 
 -- ================================================================= LSO TAB ==
 -- v1.3: rebuilt.  Layout top → bottom:
@@ -1251,13 +1434,14 @@ c.btnAclsOff  = btn("Off", rbx + (BTN_W+PAD)*1, sy + 16 + ROWSTEP*3)
 -- == CASE I PATTERN ==  (generated by Tools/gen_lso_pattern.py)
 -- Stylized horizontal CASE I racetrack with rounded turns; jets SNAP to the
 -- fixed pattern points (clean read).  Boat at centre, groove into the trap.
-c.lblPatHdr = lbl("CASE I OVERHEAD  ·  port racetrack", 6, 30, 520, LabelSkin, 18)
+bar("lsoTop", 32, 16)
+c.lblPatHdr = lbl("CASE I OVERHEAD  ·  port racetrack", 10, 32, 516, SecSkin, 15)
 
 c.pScope = solidW(16, 48, 508, 230, SCOPE_BG_SKIN, 1)
-c.pBordT = solidW(16, 48, 508, 1, SCOPE_RG_SKIN, 3)
-c.pBordB = solidW(16, 278, 508, 1, SCOPE_RG_SKIN, 3)
-c.pBordL = solidW(16, 48, 1, 230, SCOPE_RG_SKIN, 3)
-c.pBordR = solidW(524, 48, 1, 231, SCOPE_RG_SKIN, 3)
+c.pBordT = solidW(16, 48, 508, 1, SCOPE_EDGE_SKIN, 3)
+c.pBordB = solidW(16, 278, 508, 1, SCOPE_EDGE_SKIN, 3)
+c.pBordL = solidW(16, 48, 1, 230, SCOPE_EDGE_SKIN, 3)
+c.pBordR = solidW(524, 48, 1, 231, SCOPE_EDGE_SKIN, 3)
 
 -- straight legs: upwind (bottom, starboard) + downwind (top, port)
 c.pLegB = solidW(170, 192, 198, 2, SCOPE_RG_SKIN, 3)
@@ -1323,109 +1507,132 @@ for i = 1, 8 do
 end
 
 
--- ── LSO LIGHTS — symmetric pair, equal widths ─────────────────────────
-c.lblLightsHdr = lbl("LSO LIGHTS",                              PAD, 290, W - PAD*2, LabelSkin, 18)
-c.btnWaveOff   = btn("WAVE OFF",  PAD, 312, 259)
-c.btnCut       = btn("CUT",       275, 312, 259)
-c.btnWaveOff.params.bounds.h = S(52)
-c.btnCut.params.bounds.h     = S(52)
+-- ── LSO LIGHTS — three equal buttons.  Cut lights: ROGER BALL is a steady
+--    3 s light as the jet rolls into the groove; ADD POWER is a short flash
+--    after that (224 zip lip, training doc 18). ─────────────────────────────
+bar("lblLightsHdr", 289, 19)
+c.lblLightsHdr = lbl("LSO LIGHTS", 10, 291, W - 20, SecSkin, 16)
+c.btnWaveOff   = btn("WAVE OFF",    10, 314, 168, WaveSkin)
+c.btnRogerBall = btn("ROGER BALL", 186, 314, 168, CutSkin)
+c.btnAddPower  = btn("ADD POWER",  362, 314, 168, CutSkin)
+c.btnWaveOff.params.bounds.h   = S(50)
+c.btnRogerBall.params.bounds.h = S(50)
+c.btnAddPower.params.bounds.h  = S(50)
 
 -- ── PLAT CAMERA — one aligned row: LEDs left, big value right, RESET on
 --    the header line.  (Wire/Deck/Zoom retired in v1.3.) ────────────────
-c.lblLsoNvg   = lbl("PLAT NVG GAIN",                            PAD, 376, 240, LabelSkin, 18)
-c.btnResetCam = btn("RESET CAM",                                424, 376, 110)
+bar("lblLsoNvg", 375, 19)
+c.lblLsoNvg   = lbl("PLAT NVG GAIN", 10, 377, 240, SecSkin, 16)
+-- beta64: OFF | ON pair (the hook lights the current one).  RESET CAM is gone:
+-- it did exactly what OFF does.
+c.btnNvgOff   = btn("OFF", 424, 408, 53)
+c.btnNvgOn    = btn("ON",  477, 408, 53)
 
-local BigSkin = mkLabelSkin("0xffffffff", 36)
-c.lblNvgVal   = lbl("OFF", 356, 404, 160, BigSkin, 44)
+local BigSkin = mkLabelSkin("0xffffffff", 30)
+c.lblNvgVal   = lbl("OFF", 322, 406, 98, BigSkin, 38)
 
-local LedFull = mkLabelSkin("0x60ff80ff", 28)
+local LedFull = mkLabelSkin("0x3ddc84ff", 28)
 local BLK = "\226\150\136"   -- "█" U+2588 via decimal escape
-c.ledNvg1  = lbl(BLK,   6, 402, 28, LedFull, 36)
-c.ledNvg2  = lbl(BLK,  36, 402, 28, LedFull, 36)
-c.ledNvg3  = lbl(BLK,  66, 402, 28, LedFull, 36)
-c.ledNvg4  = lbl(BLK,  96, 402, 28, LedFull, 36)
-c.ledNvg5  = lbl(BLK, 126, 402, 28, LedFull, 36)
-c.ledNvg6  = lbl(BLK, 156, 402, 28, LedFull, 36)
-c.ledNvg7  = lbl(BLK, 186, 402, 28, LedFull, 36)
-c.ledNvg8  = lbl(BLK, 216, 402, 28, LedFull, 36)
-c.ledNvg9  = lbl(BLK, 246, 402, 28, LedFull, 36)
-c.ledNvg10 = lbl(BLK, 276, 402, 28, LedFull, 36)
+c.ledNvg1  = lbl(BLK,  10, 402, 28, LedFull, 36)
+c.ledNvg2  = lbl(BLK,  40, 402, 28, LedFull, 36)
+c.ledNvg3  = lbl(BLK,  70, 402, 28, LedFull, 36)
+c.ledNvg4  = lbl(BLK, 100, 402, 28, LedFull, 36)
+c.ledNvg5  = lbl(BLK, 130, 402, 28, LedFull, 36)
+c.ledNvg6  = lbl(BLK, 160, 402, 28, LedFull, 36)
+c.ledNvg7  = lbl(BLK, 190, 402, 28, LedFull, 36)
+c.ledNvg8  = lbl(BLK, 220, 402, 28, LedFull, 36)
+c.ledNvg9  = lbl(BLK, 250, 402, 28, LedFull, 36)
+c.ledNvg10 = lbl(BLK, 280, 402, 28, LedFull, 36)
 
 local TickSkin = mkLabelSkin("0xa0a0a0ff", 12)
-c.lblTick0   = lbl("0%",     6, 442, 40, TickSkin, 14)
-c.lblTick50  = lbl("50%",  138, 442, 40, TickSkin, 14)
-c.lblTick100 = lbl("100%", 270, 442, 50, TickSkin, 14)
+c.lblTick0   = lbl("0%",    10, 442, 40, TickSkin, 14)
+c.lblTick50  = lbl("50%",  142, 442, 40, TickSkin, 14)
+c.lblTick100 = lbl("100%", 274, 442, 50, TickSkin, 14)
 
 -- ── SHIP STATUS (live readout) ────────────────────────────────────────
-c.lblShipHdr  = lbl("SHIP",                   PAD, 468, 240, LabelSkin, 18)
-c.lblShipHdg  = lbl("HDG: --",                PAD, 490, 170, ValueSkin, 20)
+bar("lblShipHdr", 467, 19)
+c.lblShipHdr  = lbl("SHIP", 10, 469, 240, SecSkin, 16)
+c.lblShipHdg  = lbl("HDG: --",                10, 490, 170, ValueSkin, 20)
 c.lblShipWind = lbl("Wind: --/-- kts",        187, 490, 347, ValueSkin, 20)
 
 -- ── RECOVERY EVENTS — LSO prompt log; bridge status inline right ──────
-c.lblEventsHdr = lbl("RECOVERY EVENTS",                  PAD, 522, 190, LabelSkin, 18)
-c.lblNvgState  = lbl("Bridge: probing...",               210, 526, 324, CapSkin, 14)
+bar("lblEventsHdr", 521, 19)
+c.lblEventsHdr = lbl("RECOVERY EVENTS", 10, 523, 520, SecSkin, 16)
+c.lblNvgState  = lbl("Bridge: probing...", 230, 524, 300, MetaSkin, 15)
 local EventSkin = mkLabelSkin("0xeaeaeaff", 14)
-c.lblEvent1 = lbl("(waiting for inbound aircraft...)",   PAD, 546, W - PAD*2, EventSkin, 18)
-c.lblEvent2 = lbl("",                                    PAD, 568, W - PAD*2, EventSkin, 18)
-c.lblEvent3 = lbl("",                                    PAD, 590, W - PAD*2, EventSkin, 18)
+c.lblEvent1 = lbl("(waiting for inbound aircraft...)",   10, 546, W - PAD*2, EventSkin, 18)
+c.lblEvent2 = lbl("",                                    10, 568, W - PAD*2, EventSkin, 18)
+c.lblEvent3 = lbl("",                                    10, 590, W - PAD*2, EventSkin, 18)
 
 -- ── GROOVE TIMER — groove-entry to trap/bolter (nominal ~15-18 s) ─────
-c.lblGrooveHdr   = lbl("GROOVE TIMER", PAD, 618, 250, LabelSkin, 18)
-local GrooveSkin = mkLabelSkin("0x60ff80ff", 40)
-c.lblGrooveTimer = lbl("-- s",                 PAD, 640, 320, GrooveSkin, 46)
-c.lblGrooveLast  = lbl("(waiting for a pass)", PAD, 692, W - PAD*2, CapSkin, 16)
+bar("lblGrooveHdr", 617, 19)
+c.lblGrooveHdr   = lbl("GROOVE TIMER", 10, 619, 250, SecSkin, 16)
+local GrooveSkin = mkLabelSkin("0x3ddc84ff", 40)
+c.lblGrooveTimer = lbl("-- s",                 10, 640, 320, GrooveSkin, 46)
+c.lblGrooveLast  = lbl("(waiting for a pass)", 10, 692, W - PAD*2, CapSkin, 16)
 
 -- ── NEXT / UPCOMING — recovery sequence + the 10-15 nm deadspot bridge ─
-c.lblLsoApproachHdr  = lbl("NEXT / UPCOMING", PAD, 720, W - PAD*2, LabelSkin, 16)
-c.lblLsoApproachCols = lbl("MODEX        RANGE        ALT          GS", PAD + 4, 744, W - PAD*2, CapSkin, 13)
-c.rowLsoApp1 = lbl("", PAD + 4, 764, W - PAD*2, RowSkinMon, 15)
-c.rowLsoApp2 = lbl("", PAD + 4, 780, W - PAD*2, RowSkinMon, 15)
-c.rowLsoApp3 = lbl("", PAD + 4, 796, W - PAD*2, RowSkinMon, 15)
-c.rowLsoApp4 = lbl("", PAD + 4, 812, W - PAD*2, RowSkinMon, 15)
+bar("lblLsoApproachHdr", 719, 19)
+c.lblLsoApproachHdr  = lbl("NEXT / UPCOMING", 10, 721, W - 20, SecSkin, 16)
+-- beta63: real columns (one label per cell) instead of one padded string
+local LA_X = { M = 12, P = 110, A = 250, G = 360 }
+local LA_W = { M = 94, P = 136, A = 106, G = 100 }
+c.lsoColM = lbl("MODEX", LA_X.M, 742, LA_W.M, HeadSkin, 14)
+c.lsoColP = lbl("POINT", LA_X.P, 742, LA_W.P, HeadSkin, 14)
+c.lsoColA = lbl("ALT",   LA_X.A, 742, LA_W.A, HeadSkin, 14)
+c.lsoColG = lbl("GS",    LA_X.G, 742, LA_W.G, HeadSkin, 14)
+for i = 1, 4 do
+    local ry = 760 + (i - 1) * 16
+    if i % 2 == 0 then c["lsoZ" .. i] = solidW(2, ry, W - 4, 16, ZEBRA_SKIN, 1) end
+    c["lsoR" .. i .. "M"] = lbl("", LA_X.M, ry + 1, LA_W.M, CellSkin, 15)
+    c["lsoR" .. i .. "P"] = lbl("", LA_X.P, ry + 1, LA_W.P, CellSkin, 15)
+    c["lsoR" .. i .. "A"] = lbl("", LA_X.A, ry + 1, LA_W.A, CellSkin, 15)
+    c["lsoR" .. i .. "G"] = lbl("", LA_X.G, ry + 1, LA_W.G, CellSkin, 15)
+end
 
 -- == CASE III OVERLAYS ==  (generated by Tools/gen_case3.py)
 -- Overhead drawings shown only when recovery case == III (hook-gated).
 
 -- TOWER CASE III: marshal-holding overhead (15..30 nm; boat off-screen up)
 c.t3Hdr = lbl("MARSHAL HOLDING  .  radial / DME", 6, 30, 300, CapSkin, 14)
-c.t3Rad = solidW(143, 58, 1, 236, SCOPE_LN_SKIN, 2)
-c.t3Boat = lbl("^ BOAT  (15 nm)", 99, 56, 110, CarrierMark, 12)
-c.t3GR1 = solidW(127, 58, 32, 1, SCOPE_LN_SKIN, 2)
-c.t3LR1 = lbl("15", 163, 51, 26, RadarLbl, 12)
-c.t3GR2 = solidW(127, 137, 32, 1, SCOPE_LN_SKIN, 2)
-c.t3LR2 = lbl("20", 163, 130, 26, RadarLbl, 12)
-c.t3GR3 = solidW(127, 215, 32, 1, SCOPE_LN_SKIN, 2)
-c.t3LR3 = lbl("25", 163, 208, 26, RadarLbl, 12)
-c.t3GR4 = solidW(127, 294, 32, 1, SCOPE_LN_SKIN, 2)
-c.t3LR4 = lbl("30", 163, 287, 26, RadarLbl, 12)
-c.t3RtIn = solidW(143, 152, 1, 79, SCOPE_RG_SKIN, 3)
-c.t3RtOut = solidW(95, 152, 1, 79, SCOPE_RG_SKIN, 3)
-c.t3RtT1 = solidW(93, 150, 4, 4, SCOPE_RG_SKIN, 3)
-c.t3RtT2 = solidW(96, 138, 4, 4, SCOPE_RG_SKIN, 3)
-c.t3RtT3 = solidW(105, 130, 4, 4, SCOPE_RG_SKIN, 3)
-c.t3RtT4 = solidW(117, 126, 4, 4, SCOPE_RG_SKIN, 3)
-c.t3RtT5 = solidW(129, 130, 4, 4, SCOPE_RG_SKIN, 3)
-c.t3RtT6 = solidW(138, 138, 4, 4, SCOPE_RG_SKIN, 3)
-c.t3RtT7 = solidW(141, 150, 4, 4, SCOPE_RG_SKIN, 3)
-c.t3RtB1 = solidW(93, 229, 4, 4, SCOPE_RG_SKIN, 3)
-c.t3RtB2 = solidW(96, 241, 4, 4, SCOPE_RG_SKIN, 3)
-c.t3RtB3 = solidW(105, 250, 4, 4, SCOPE_RG_SKIN, 3)
-c.t3RtB4 = solidW(117, 253, 4, 4, SCOPE_RG_SKIN, 3)
-c.t3RtB5 = solidW(129, 250, 4, 4, SCOPE_RG_SKIN, 3)
-c.t3RtB6 = solidW(138, 241, 4, 4, SCOPE_RG_SKIN, 3)
-c.t3RtB7 = solidW(141, 229, 4, 4, SCOPE_RG_SKIN, 3)
-c.t3Comm = solidW(139, 148, 8, 8, CONTACT_SKIN, 4)
-c.t3CommL = lbl("COMMENCE 21/6k", 151, 145, 110, DeckHdr, 12)
-c.t3MarshL = lbl("MARSHAL", 91, 235, 70, DeckSkin, 12)
+c.t3Rad = solidW(143, 566, 1, 236, SCOPE_LN_SKIN, 2)
+c.t3Boat = lbl("^ BOAT  (15 nm)", 99, 564, 110, CarrierMark, 12)
+c.t3GR1 = solidW(127, 566, 32, 1, SCOPE_LN_SKIN, 2)
+c.t3LR1 = lbl("15", 163, 559, 26, RadarLbl, 12)
+c.t3GR2 = solidW(127, 645, 32, 1, SCOPE_LN_SKIN, 2)
+c.t3LR2 = lbl("20", 163, 638, 26, RadarLbl, 12)
+c.t3GR3 = solidW(127, 723, 32, 1, SCOPE_LN_SKIN, 2)
+c.t3LR3 = lbl("25", 163, 716, 26, RadarLbl, 12)
+c.t3GR4 = solidW(127, 802, 32, 1, SCOPE_LN_SKIN, 2)
+c.t3LR4 = lbl("30", 163, 795, 26, RadarLbl, 12)
+c.t3RtIn = solidW(143, 660, 1, 79, SCOPE_RG_SKIN, 3)
+c.t3RtOut = solidW(95, 660, 1, 79, SCOPE_RG_SKIN, 3)
+c.t3RtT1 = solidW(93, 658, 4, 4, SCOPE_RG_SKIN, 3)
+c.t3RtT2 = solidW(96, 646, 4, 4, SCOPE_RG_SKIN, 3)
+c.t3RtT3 = solidW(105, 638, 4, 4, SCOPE_RG_SKIN, 3)
+c.t3RtT4 = solidW(117, 634, 4, 4, SCOPE_RG_SKIN, 3)
+c.t3RtT5 = solidW(129, 638, 4, 4, SCOPE_RG_SKIN, 3)
+c.t3RtT6 = solidW(138, 646, 4, 4, SCOPE_RG_SKIN, 3)
+c.t3RtT7 = solidW(141, 658, 4, 4, SCOPE_RG_SKIN, 3)
+c.t3RtB1 = solidW(93, 737, 4, 4, SCOPE_RG_SKIN, 3)
+c.t3RtB2 = solidW(96, 749, 4, 4, SCOPE_RG_SKIN, 3)
+c.t3RtB3 = solidW(105, 758, 4, 4, SCOPE_RG_SKIN, 3)
+c.t3RtB4 = solidW(117, 761, 4, 4, SCOPE_RG_SKIN, 3)
+c.t3RtB5 = solidW(129, 758, 4, 4, SCOPE_RG_SKIN, 3)
+c.t3RtB6 = solidW(138, 749, 4, 4, SCOPE_RG_SKIN, 3)
+c.t3RtB7 = solidW(141, 737, 4, 4, SCOPE_RG_SKIN, 3)
+c.t3Comm = solidW(139, 656, 8, 8, CONTACT_SKIN, 4)
+c.t3CommL = lbl("COMMENCE 21/6k", 151, 653, 110, DeckHdr, 12)
+c.t3MarshL = lbl("MARSHAL", 91, 743, 70, DeckSkin, 12)
 
 -- LSO CASE III: final-approach overhead (boat right; gates 10/8/6/3/0.75)
-c.l3Hdr = lbl("CASE III APPROACH  .  final bearing", 6, 30, 520, LabelSkin, 18)
+c.l3Hdr = lbl("CASE III APPROACH  .  final bearing", 10, 32, 516, SecSkin, 15)
 c.l3CL = solidW(44, 150, 454, 1, SCOPE_RG_SKIN, 3)
 c.l3Boat = solidW(494, 145, 14, 10, SHIP_MARK_SKIN, 4)
-c.l3Cv = lbl("CV", 496, 130, 30, CarrierMark, 14)
+c.l3Cv = lbl("CV", 496, 130, 26, CarrierMark, 14)
 c.l3GD1 = solidW(464, 134, 1, 32, SCOPE_LN_SKIN, 2)
 c.l3LN1 = lbl("3/4", 458, 118, 28, RadarLbl, 12)
-c.l3LD1 = lbl("CALL BALL", 456, 170, 110, DeckHdr, 13)
+c.l3LD1 = lbl("CALL BALL", 422, 170, 96, DeckHdr, 13)
 c.l3GD2 = solidW(362, 134, 1, 32, SCOPE_LN_SKIN, 2)
 c.l3LN2 = lbl("3", 356, 118, 28, RadarLbl, 12)
 c.l3LD2 = lbl("TIPOVER / GS", 354, 170, 110, DeckHdr, 13)
@@ -1448,7 +1655,7 @@ local StatusSkin = {
         ["released"] = {
             [1] = {
                 ["text"] = {
-                    ["color"]      = "0xaaaaaaff",
+                    ["color"]      = "0x9aa7b0ff",
                     ["font"]       = "DejaVuLGCSansCondensed.ttf",
                     ["lineHeight"] = S(12),
                 },
@@ -1456,15 +1663,152 @@ local StatusSkin = {
         },
     },
 }
+-- beta62 footer strip: the status line sits on its own bar on every tab
+c.bgFooter = solidW(2, H - 51, W - 4, 47, CARD_BG_SKIN, 1)
+c.lnFooter = solidW(2, H - 51, W - 4, 1, LINE_SKIN, 2)
 c.lblStatus = {
     ["params"] = {
-        ["bounds"]  = { ["h"] = S(40), ["w"] = S(W - PAD*2), ["x"] = S(PAD), ["y"] = S(H - 50) },
+        ["bounds"]  = { ["h"] = S(36), ["w"] = S(W - 20), ["x"] = S(10), ["y"] = S(H - 46) },
         ["enabled"] = true,
         ["text"]    = "Bridge: checking...",
         ["tooltip"] = "",
         ["visible"] = true,
-        ["zindex"]  = 0,
+        ["zindex"]  = 4,
     },
     ["skin"] = StatusSkin,
     ["type"] = "Static",
 }
+
+-- ====================================================== STACK TAB (beta72) ==
+-- CASE II / III only: the marshal stack from above and from the side on one
+-- DME scale (ship at the right, 10.6 px per nm, 45 nm at the left edge), then
+-- who is on the approach and who is holding, bottom of the stack first.
+-- Picture rect: x14 y54 512x372.  Plan: radial at y+70.  Side: 0 ft at y+362,
+-- 14.8 px per 1,000 ft.  The hook (carrier.readStackTab) places the dots.
+local SpotSmSkin = mkLabelSkin("0xffff00ff", 12)   -- side numbers on the two stack views
+bar("skTop", 32, 20)
+c.skHdr  = lbl("MARSHAL STACK  ·  from above and from the side", 10, 35, 330, SecSkin, 16)
+c.skMeta = lbl("", 330, 36, 200, MetaSkin, 15)
+c.skBg   = solidW(14, 54, 512, 372, SCOPE_BG_SKIN, 1)
+c.skBT = solidW(14, 54, 512, 1, SCOPE_EDGE_SKIN, 3)
+c.skBB = solidW(14, 425, 512, 1, SCOPE_EDGE_SKIN, 3)
+c.skBL = solidW(14, 54, 1, 372, SCOPE_EDGE_SKIN, 3)
+c.skBR = solidW(525, 54, 1, 372, SCOPE_EDGE_SKIN, 3)
+c.skNoArt = lbl("", 30, 70, 480, HeadSkin, 14)
+for i = 1, 16 do
+    c["skDot" .. i] = solidW(-300, -300, 5, 5, CONTACT_SKIN, 5)      -- plan view
+    c["skVa" .. i]  = solidW(-300, -300, 3, 3, CONTACT_SKIN, 5)
+    c["skVb" .. i]  = solidW(-300, -300, 3, 3, CONTACT_SKIN, 5)
+    c["skLbl" .. i] = lbl("", -300, -300, 44, SpotSmSkin, 13)
+    c["svDot" .. i] = solidW(-300, -300, 5, 5, CONTACT_SKIN, 5)      -- side view
+    c["svLbl" .. i] = lbl("", -300, -300, 44, SpotSmSkin, 13)
+end
+for i = 1, 16 do
+    c["skLbl" .. i].params.zindex = 6
+    c["svLbl" .. i].params.zindex = 6
+end
+-- ON APPROACH: pushed from marshal, nearest the ship first
+bar("skaTop", 430, 19)
+c.skaHdr = lbl("ON APPROACH  ·  pushed, nearest first", 10, 432, 400, SecSkin, 16)
+c.skaHd  = solidW(15, 452, 511, 16, ZEBRA_SKIN, 1)
+c.skaBT = solidW(14, 451, 512, 1, TBL_EDGE_SKIN, 3)
+c.skaBB = solidW(14, 541, 512, 1, TBL_EDGE_SKIN, 3)
+c.skaBL = solidW(14, 451, 1, 91, TBL_EDGE_SKIN, 3)
+c.skaBR = solidW(526, 451, 1, 91, TBL_EDGE_SKIN, 3)
+c.skaSep = solidW(14, 468, 512, 1, TBL_EDGE_SKIN, 3)
+c.skaH1 = lbl("MODEX", 20, 453, 90, HeadSkin, 14)
+c.skaH2 = lbl("DME", 124, 453, 60, HeadSkin, 14)
+c.skaH3 = lbl("ALT", 196, 453, 70, HeadSkin, 14)
+c.skaH4 = lbl("GS", 278, 453, 56, HeadSkin, 14)
+c.skaH5 = lbl("WHERE", 346, 453, 176, HeadSkin, 14)
+for r = 1, 4 do
+    local y = 471 + (r - 1) * 17
+    c["skaC" .. r .. "_1"] = lbl("", 20, y, 90, RowSkinMon, 15)
+    c["skaC" .. r .. "_2"] = lbl("", 124, y, 60, RowSkinMon, 15)
+    c["skaC" .. r .. "_3"] = lbl("", 196, y, 70, RowSkinMon, 15)
+    c["skaC" .. r .. "_4"] = lbl("", 278, y, 56, RowSkinMon, 15)
+    c["skaC" .. r .. "_5"] = lbl("", 346, y, 176, RowSkinMon, 15)
+end
+-- HOLDING: the stack, bottom up
+bar("skhTop", 548, 19)
+c.skhHdr = lbl("HOLDING  ·  bottom of the stack first", 10, 550, 400, SecSkin, 16)
+c.skhHd  = solidW(15, 570, 511, 16, ZEBRA_SKIN, 1)
+c.skhBT = solidW(14, 569, 512, 1, TBL_EDGE_SKIN, 3)
+c.skhBB = solidW(14, 829, 512, 1, TBL_EDGE_SKIN, 3)
+c.skhBL = solidW(14, 569, 1, 261, TBL_EDGE_SKIN, 3)
+c.skhBR = solidW(526, 569, 1, 261, TBL_EDGE_SKIN, 3)
+c.skhSep = solidW(14, 586, 512, 1, TBL_EDGE_SKIN, 3)
+c.skhH1 = lbl("MODEX", 20, 571, 90, HeadSkin, 14)
+c.skhH2 = lbl("ANGELS", 124, 571, 60, HeadSkin, 14)
+c.skhH3 = lbl("DME", 196, 571, 60, HeadSkin, 14)
+c.skhH4 = lbl("LEG", 268, 571, 120, HeadSkin, 14)
+c.skhH5 = lbl("FIX", 400, 571, 50, HeadSkin, 14)
+c.skhH6 = lbl("EAT", 462, 571, 60, HeadSkin, 14)
+for r = 1, 14 do
+    local y = 589 + (r - 1) * 17
+    c["skhC" .. r .. "_1"] = lbl("", 20, y, 90, RowSkinMon, 15)
+    c["skhC" .. r .. "_2"] = lbl("", 124, y, 60, RowSkinMon, 15)
+    c["skhC" .. r .. "_3"] = lbl("", 196, y, 60, RowSkinMon, 15)
+    c["skhC" .. r .. "_4"] = lbl("", 268, y, 120, RowSkinMon, 15)
+    c["skhC" .. r .. "_5"] = lbl("", 400, y, 50, RowSkinMon, 15)
+    c["skhC" .. r .. "_6"] = lbl("", 462, y, 60, RowSkinMon, 15)
+end
+c.skFoot = lbl("", 14, 836, 512, HeadSkin, 14)
+
+
+-- == beta68 DRAWN ARTWORK ===================================================
+-- One picture per diagram (Tools/gen_scope_art.py -> Hooks/art_*.tga) on
+-- layer 3: above the old dot-built drawing, below the live blips and labels
+-- (layer 4).  The hook points each one at its file in <Saved Games>\Scripts\
+-- Hooks and shows it for the right tab and recovery case.  If a picture does
+-- not load, the old drawing is still there underneath.
+local function artPic(x, y, w, h)
+    return {
+        ["params"] = { ["bounds"] = { ["x"]=S(x), ["y"]=S(y), ["w"]=S(w), ["h"]=S(h) },
+            ["enabled"] = true, ["visible"] = false, ["zindex"] = 3, ["text"] = "", ["tooltip"] = "" },
+        ["skin"] = { ["params"] = { ["name"] = "staticSkin" }, ["states"] = { ["released"] = { [1] = { ["picture"] = {
+            ["color"] = "0xffffffff",
+            ["file"] = "bazar\\temptextures\\missing_texture_highvis.bmp",
+            ["horzAlign"] = { ["type"] = "stretch" },
+            ["vertAlign"] = { ["type"] = "stretch" },
+            ["resizeToFill"] = false,
+        } } } } },
+        ["type"] = "Static",
+    }
+end
+c.artMar  = artPic(16, 54, 508, 304)   -- MARSHALL scope
+c.artLso1 = artPic(16, 48, 508, 230)   -- LSO, CASE I / II pattern
+c.artLso3 = artPic(16, 48, 508, 230)   -- LSO, CASE III final
+c.artTwr1 = artPic(14, 552, 258, 258)   -- MARSHALL stack radar, CASE I holding circle (on TOWER until beta70)
+c.artTwr3 = artPic(14, 552, 258, 258)   -- MARSHALL stack radar, CASE II / III marshal radial
+c.artTwrP1 = artPic(14, 44, 512, 358)   -- TOWER pattern scope, CASE I / II (beta70)
+c.artTwrP3 = artPic(14, 44, 512, 358)   -- TOWER pattern scope, CASE III
+c.artConga = artPic(10, 54, 520, 139)  -- DECKBOSS deck picture with the conga route (beta69)
+c.artStk  = artPic(14, 54, 512, 372)   -- STACK tab: plan view over side view, CASE II / III (beta72)
+
+-- The parts of the old drawings that the pictures replace move down to layer 2
+-- so a picture covers them.  (No ipairs here: the dialog loader has no globals.)
+local function under(n) if c[n] then c[n].params.zindex = 2 end end
+local function underN(prefix, count) for i = 1, count do under(prefix .. i) end end
+local UNDER = {
+    -- MARSHALL
+    "mCrossV", "mCrossH", "mCardN", "mCardE", "mCardS", "mCardW", "mShip", "lblMRcv",
+    "lblMR20", "lblMR40", "lblMR60", "lblMRN", "lblMRS", "lblMRE", "lblMRW",
+    -- LSO CASE I
+    "pLegT", "pLegB", "pShip", "pShipBow", "lblPatInitial", "lblPatBreak", "lblPatDwnwd",
+    "lblPatAbeam", "lblPat180", "lblPat90", "lblPatGroove", "lblPatTrap", "lblPatCv",
+    -- LSO CASE III
+    "l3CL", "l3Boat", "l3Cv", "l3LblD",
+    -- TOWER CASE I
+    "tcAxH", "tcAxV", "tcShip", "tcPt2", "tcPt3", "tcPt4", "tcPtN1", "tcPtN2", "tcPtN3", "tcPtN4",
+    -- TOWER CASE II / III
+    "t3Boat", "t3Rad", "t3RtIn", "t3RtOut", "t3MarshL",
+    -- TOWER pattern scope
+    "tpAx", "tpShip", "tpInit", "tpInitL", "tpPt3", "tpPt3L", "tpDwL", "tpBowL",
+}
+for i = 1, #UNDER do under(UNDER[i]) end
+underN("mDotA", 39)  underN("mDotB", 97)  underN("mDotC", 193)
+underN("pArcL", 13)  underN("pArcR", 13)  underN("pGrv", 8)
+underN("l3GD", 5)    underN("l3LD", 5)    underN("l3LN", 5)
+underN("tcRing", 52)
+underN("t3GR", 4)    underN("t3LR", 4)    underN("t3RtT", 7)   underN("t3RtB", 7)

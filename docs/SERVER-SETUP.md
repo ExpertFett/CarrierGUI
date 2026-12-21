@@ -32,7 +32,7 @@ as on-screen text. No GUI, no client install.
 - **Turn Into Wind** → Stop / 30m / 60m / 90m / 2h / 4h / 8h
 - **Beacons** → TACAN / ICLS / LINK4 / ACLS on·off
 - **Deck Lights** → Off / Auto / Nav / Launch / Recovery
-- **LSO Calls** → Wave Off / Cut / Bingo / Recovery Complete / Foul / Clear
+- **LSO Calls** → Wave Off / Roger Ball / Add Power / Bingo / Recovery Complete / Foul / Clear
 
 Each pick takes effect within ~1 s (the bridge polls at 1 Hz) and the result is
 broadcast to all players. **A Supercarrier (or LHA) must be in the mission** for

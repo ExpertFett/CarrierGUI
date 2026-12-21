@@ -18,13 +18,20 @@
     NOTE: modifies a core shader -> FAILS multiplayer integrity check.
     Single-player / IC-free servers only. Fully reversible via
     Disable-LsoTools.ps1.
+
+    -NoShader   Lua-only install: leaves gui.fx stock (and restores it if an
+                earlier run patched it).  The panel then offers PLAT NVG
+                OFF / ON only - OFF is the raw camera feed, ON is the stock
+                green feed - with no gain control and no shader change.
 #>
+param([switch]$NoShader)
 
 $principal = New-Object Security.Principal.WindowsPrincipal(
     [Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltinRole]::Administrator)) {
-    Start-Process powershell.exe -Verb RunAs -ArgumentList @(
-        '-NoProfile','-ExecutionPolicy','Bypass','-File',('"{0}"' -f $PSCommandPath))
+    $relaunch = @('-NoProfile','-ExecutionPolicy','Bypass','-File',('"{0}"' -f $PSCommandPath))
+    if ($NoShader) { $relaunch += '-NoShader' }
+    Start-Process powershell.exe -Verb RunAs -ArgumentList $relaunch
     exit
 }
 
@@ -110,6 +117,19 @@ Write-Host "DCS: $dcs"
 # any stale backup left over from before a DCS update).  If the live file IS
 # already patched, keep the existing clean .bak.  Either way we then patch from
 # the clean .bak.  This is what makes re-running after a DCS update Just Work.
+if ($NoShader) {
+    # Lua-only install: PLAT NVG OFF / ON without touching the shader.  If an
+    # earlier full install patched gui.fx, put the stock shader back.
+    $liveFx = [IO.File]::ReadAllText($fx)
+    if ($liveFx.Contains('_amp') -and (Test-Path $fxBak)) {
+        Copy-Item $fxBak $fx -Force
+        Write-Host 'Restored stock gui.fx (-NoShader)' -ForegroundColor Green
+    } elseif ($liveFx.Contains('_amp')) {
+        Write-Host 'WARNING: gui.fx is patched and has no backup - run a DCS repair to get the stock shader back.' -ForegroundColor Yellow
+    } else {
+        Write-Host 'gui.fx left stock (-NoShader)'
+    }
+} else {
 $liveFx = [IO.File]::ReadAllText($fx)
 if (-not $liveFx.Contains('_amp')) {
     Copy-Item $fx $fxBak -Force
@@ -130,6 +150,7 @@ if (-not $g.Contains($fxTarget)) {
 $g = $g.Replace($fxTarget, $fxReplace)
 [IO.File]::WriteAllText($fx, $g)
 Write-Host 'Patched gui.fx (alpha-as-gain mixer)' -ForegroundColor Green
+}
 
 # -------------------------------------------------------- patch PLATCameraUI --
 # Same update-resilient logic.  If the live file is clean (no CARRIERGUI

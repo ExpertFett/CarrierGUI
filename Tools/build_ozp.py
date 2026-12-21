@@ -22,7 +22,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-ROOT = Path(r"C:\Users\Fett\OneDrive\everything\Desktop\New folder\Claude Dump\CarrierGUI")
+ROOT = Path(__file__).resolve().parent.parent   # this checkout (was a fixed path to an old copy)
 HOOKS = ROOT / "Hooks"
 
 # CoreMod (Saved Games\DCS): the panel itself.
@@ -32,6 +32,16 @@ CORE = {
     HOOKS / "carrier-gui-olympus-client.lua": "Scripts/Hooks/carrier-gui-olympus-client.lua",
     HOOKS / "radar_scope.tga":      "Scripts/Hooks/radar_scope.tga",
     HOOKS / "deck_overhead.tga":    "Scripts/Hooks/deck_overhead.tga",
+    # beta68 drawn diagrams (Tools/gen_scope_art.py), loaded from Saved Games
+    HOOKS / "art_marshall.tga": "Scripts/Hooks/art_marshall.tga",
+    HOOKS / "art_lso_case1.tga": "Scripts/Hooks/art_lso_case1.tga",
+    HOOKS / "art_lso_case3.tga": "Scripts/Hooks/art_lso_case3.tga",
+    HOOKS / "art_tower_case1.tga": "Scripts/Hooks/art_tower_case1.tga",
+    HOOKS / "art_tower_case3.tga": "Scripts/Hooks/art_tower_case3.tga",
+    HOOKS / "art_deck_conga.tga": "Scripts/Hooks/art_deck_conga.tga",
+    HOOKS / "art_tower_pattern1.tga": "Scripts/Hooks/art_tower_pattern1.tga",
+    HOOKS / "art_tower_pattern3.tga": "Scripts/Hooks/art_tower_pattern3.tga",
+    HOOKS / "art_stack_case3.tga": "Scripts/Hooks/art_stack_case3.tga",
     HOOKS / "PACKAGE-README.txt":   "CarrierGUI-README.txt",
 }
 # RootMod (DCS install root): the MARSHALL radar + DECKBOSS deck background

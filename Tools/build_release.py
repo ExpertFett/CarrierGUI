@@ -29,6 +29,17 @@ INCLUDE = [
     'Hooks/carrier-gui-hook.lua',
     'Hooks/carrier-gui.dlg',
     'Hooks/radar_scope.tga',   # smooth-ring image overlay for the MARSHALL scope
+    'Hooks/deck_overhead.tga', # DECKBOSS deck picture
+    'Hooks/carrier-gui-olympus-client.lua',
+    'Hooks/art_marshall.tga',
+    'Hooks/art_lso_case1.tga',
+    'Hooks/art_lso_case3.tga',
+    'Hooks/art_tower_case1.tga',
+    'Hooks/art_tower_case3.tga',
+    'Hooks/art_deck_conga.tga',
+    'Hooks/art_tower_pattern1.tga',
+    'Hooks/art_tower_pattern3.tga',
+    'Hooks/art_stack_case3.tga',
     # Hooks/assets/dial-face.{png,tga} dropped in v1.0-beta4 — dxgui's
     # picture loader didn't accept any alpha-bearing format we tried, so
     # the dial is now a text-only LED bar.

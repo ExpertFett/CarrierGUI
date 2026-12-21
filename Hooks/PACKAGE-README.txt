@@ -12,11 +12,14 @@ FIRST OPEN — the login screen:
                        Adds live wind / weather / QNH.
 
 TABS:
-  MARSHALL .. 60 nm radar, marshal table + EATs, radio readback, wind/CASE
-  TOWER ..... CASE I overhead + angels 2-6 stack, click-to-Charlie,
-              level-off radar; CASE II/III marshal racetrack
+  MARSHALL .. 60 nm CCZ tracker, radio readout, marshal table + EATs,
+              holding picture (CASE I circle / CASE II-III racetrack)
+  STACK ..... CASE II / III only: the marshal stack from above and from
+              the side, ON APPROACH and HOLDING lists
+  TOWER ..... pattern scope, holding stack list with click-to-Charlie,
+              commencing list, level-off check
   LSO ....... live pattern plot, groove timer, AUTO-PADDLES pass grading,
-              WAVE OFF / CUT, PLAT NVG gain, recovery sequence
+              WAVE OFF / ROGER BALL / ADD POWER, PLAT NVG gain, recovery sequence
   DECKBOSS .. top-down deck picture, ON DECK list, conga route,
               lights + TACAN / ICLS / LINK4 / ACLS
 

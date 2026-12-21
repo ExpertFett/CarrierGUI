@@ -1,9 +1,9 @@
--- CarrierGUI Hook  (rebuild v1.3-beta60 — DONE-day: drawn conga, audit fixes, hardened live resize)
+-- CarrierGUI Hook  (rebuild v1.3-beta64 — F10 via game-side bridge, single-fire clicks, NVG OFF/ON; beta63: flat style on every tab; beta62: flat tab bar/footer + restyled DECKBOSS; beta61: F10-menu buttons, Saved-Games images, NVG patch check; was beta60: DONE-day: drawn conga, audit fixes, hardened live resize)
 --   CARRIER  — F10 menu controls.  Unchanged.
 --   MARSHALL — NEW. 60nm CCZ tracker + marshal radio readout.
 --   TOWER    — was old MARSHALL.  Now has STACK / CHARLIE'D / COMMENCING
 --              roster sections fed by the bridge enumeration.
---   LSO      — Rebuilt.  CASE I pattern roster + WAVE OFF / CUT lights +
+--   LSO      — Rebuilt.  CASE I pattern roster + WAVE OFF / ROGER BALL / ADD POWER lights +
 --              NVG bar + RESET CAM.  Wire/Deck/Zoom/Bingo/RecovOK retired.
 --   DECKBOSS — NEW.  Top-down deck silhouette + modex positions +
 --              conga-line toggle (view-only).
@@ -81,16 +81,30 @@ local function load()
     -- --------------------------------------------------------- flag dispatch --
     -- Gotcha #1: when embedding inner string.format inside the chunk, double '%'.
     -- This chunk has no inner format so plain quoting is fine.
+    local f10Fallback = nil   -- set below: drives the server's own F10 menu
+    local chatFallback = nil  -- set below: asks the server's CarrierGUI hook (private chat)
+    local bridgeMissing = nil -- set below: true when this mission has no bridge
+    -- Returns true when the command went somewhere that can act on it.
     local function fireFlag(flagNum)
         if relayMode() then
             relayCmd(flagNum)
             logInfo('relay cmd ' .. tostring(flagNum))
-            return
+            return true
+        end
+        -- a server running the CarrierGUI server hook takes commands over
+        -- private chat: nothing to patch on this PC, nothing in the mission
+        if chatFallback and chatFallback(flagNum) then return true end
+        -- no bridge in this mission (someone else's server): press the matching
+        -- item of the server's own F10 menu instead, if it has one
+        if f10Fallback then
+            local handled, sent = f10Fallback(flagNum)
+            if handled then return sent == true end
         end
         local chunk = string.format('trigger.action.setUserFlag("%d", true)', flagNum)
         local ok, err = base.pcall(function() net.dostring_in('server', chunk) end)
         if not ok then logErr('fireFlag(' .. tostring(flagNum) .. ') failed: ' .. tostring(err))
         else            logInfo('fireFlag ' .. tostring(flagNum)) end
+        return ok and not (bridgeMissing and bridgeMissing())
     end
 
     -- ---------------------------------------------------------- state ---------
@@ -169,14 +183,8 @@ local function load()
         btnLightsNav      = 12,
         btnLightsLaunch   = 13,
         btnLightsRecovery = 14,
-        btnTacanOff       = 1,
-        btnTacanOn        = 2,
-        btnIclsOff        = 3,
-        btnIclsOn         = 4,
-        btnLink4Off       = 5,
-        btnLink4On        = 6,
-        btnAclsOff        = 7,
-        btnAclsOn         = 8,
+        -- beacons (flags 1-8: off / on pairs) have one RESTART button each
+        -- since beta69, wired separately (carrier.restartBeacon)
         btnWindStop       = 100,
         btnWind30m        = 101,
         btnWind60m        = 102,
@@ -188,9 +196,11 @@ local function load()
         btnCaseM1         = 202,
         btnCaseM2         = 203,
         btnCaseM3         = 204,
-        -- LSO calls (v1.3: WAVE OFF + CUT only; Bingo/RecovOK retired)
+        -- LSO lights: WAVE OFF, ROGER BALL (was CUT), ADD POWER.  The bridge
+        -- sends each one only to the jet in the groove.
         btnWaveOff        = 210,
-        btnCut            = 211,
+        btnRogerBall      = 211,
+        btnAddPower       = 216,
     }
 
     -- Which dialog children belong to which tab (for show/hide). The two tab
@@ -204,28 +214,76 @@ local function load()
         'lblLoginHelp1','lblLoginHelp2','lblLoginHelp3',
         'btnUiScale','lblUiScaleCap',
     }
-    local TAB_BAR = { 'btnTabMarshall','btnTabTower','btnTabLso','btnTabDeckboss','btnLogout' }
+    local TAB_BAR = { 'btnTabMarshall','btnTabTower','btnTabLso','btnTabDeckboss','btnLogout','tabUnder' }
+    -- beta72: STACK, a fifth tab for the instrument cases (II and III): the
+    -- marshal stack from above and from the side.  btnTabStack is not in TAB_BAR:
+    -- showTab shows it only for those cases.
+    carrier.STACK_W = { 'skTopBg','skTopLn','skHdr','skMeta','skBg','skBT','skBB','skBL','skBR','skNoArt',
+        'skaTopBg','skaTopLn','skaHdr','skaHd','skaBT','skaBB','skaBL','skaBR','skaSep',
+        'skaH1','skaH2','skaH3','skaH4','skaH5',
+        'skhTopBg','skhTopLn','skhHdr','skhHd','skhBT','skhBB','skhBL','skhBR','skhSep',
+        'skhH1','skhH2','skhH3','skhH4','skhH5','skhH6','skFoot' }
+    for i = 1, 16 do
+        for _, n in base.ipairs({ 'skDot', 'skVa', 'skVb', 'skLbl', 'svDot', 'svLbl' }) do
+            table.insert(carrier.STACK_W, n .. i)
+        end
+    end
+    for r = 1, 4 do for ccol = 1, 5 do table.insert(carrier.STACK_W, 'skaC' .. r .. '_' .. ccol) end end
+    for r = 1, 14 do for ccol = 1, 6 do table.insert(carrier.STACK_W, 'skhC' .. r .. '_' .. ccol) end end
     -- TOWER: mini overhead + side view radars on top, three roster sections
     -- below, existing broadcast buttons at the bottom.
     -- TOWER (beta31): CASE I overhead circle + angels ladder + three bordered
     -- tables (STACK / CHARLIE'D / COMMENCING).  Widget names match
     -- Tools/gen_tower_stack.py.
+    -- beta70: the stack radar (tc*, t3*) moved to MARSHALL; TOWER's picture is
+    -- the pattern scope (tp*): commence from point 3, initial, break, pattern,
+    -- and whoever bolters or is waved off.  The angels ladder (tcSv*) is retired.
     local TOWER_WIDGETS = {
-        'lblTwrOhHdr','lblTwrSvHdr',
-        -- scope box + angels ladder (shared by both cases)
-        'tcBg','tcBT','tcBB','tcBL','tcBR',
-        'tcSvBg','tcSvBT','tcSvBB','tcSvBL','tcSvBR',
+        'lblTwrPatHdr','lblTwrSvHdr',
+        'tpBg','tpBT','tpBB','tpBL','tpBR','tpAx','tpShip','tpBowL',
         -- table headers (STACK + middle table shared; bottom is CASE I-only)
         'tsHdr','tdHdr',
     }
+    -- beta68 drawn artwork: one picture per diagram (Tools/gen_scope_art.py).
+    -- instr = true: shown for the instrument cases only (TOWER: II and III,
+    -- LSO: III); false: the visual cases; nil: always.  Kept on `carrier`, not
+    -- in a local: this chunk is close to Lua's limit of 200 locals.
+    carrier.artList = {
+        { widget = 'artMar',  file = 'art_marshall.tga',    tab = 'marshall' },
+        { widget = 'artLso1', file = 'art_lso_case1.tga',   tab = 'lso',   instr = false },
+        { widget = 'artLso3', file = 'art_lso_case3.tga',   tab = 'lso',   instr = true  },
+        -- the stack radar, on MARSHALL since beta70 (instrument marshal = CASE II and III)
+        { widget = 'artTwr1', file = 'art_tower_case1.tga', tab = 'marshall', instr = false },
+        { widget = 'artTwr3', file = 'art_tower_case3.tga', tab = 'marshall', instr = true  },
+        -- TOWER pattern scope (pat: the visual picture for CASE I and II, like LSO)
+        { widget = 'artTwrP1', file = 'art_tower_pattern1.tga', tab = 'tower', instr = false, pat = true },
+        { widget = 'artTwrP3', file = 'art_tower_pattern3.tga', tab = 'tower', instr = true,  pat = true },
+        -- deck picture with the conga route drawn in; applyConga() shows it
+        { widget = 'artConga', file = 'art_deck_conga.tga', tab = 'deckboss', conga = true },
+        -- STACK tab (beta72): plan view over side view of the marshal stack
+        { widget = 'artStk', file = 'art_stack_case3.tga', tab = 'stack' },
+    }
     -- CASE I-only TOWER drawing (overhead circle); hidden in CASE III.
-    local TOWER_C1 = { 'tcAxH','tcAxV','tcShip',
+    -- (beta70: that drawing is on MARSHALL now: carrier.stkC1.  TOWER_C1 keeps
+    -- the CASE I-only parts of the TOWER tab.)
+    carrier.stkC1 = { 'tcAxH','tcAxV','tcShip',
         'tcPt2','tcPt3','tcPt4','tcPtN1','tcPtN2','tcPtN3','tcPtN4' }
-    for i = 1, 52 do table.insert(TOWER_C1, 'tcRing' .. i) end
+    for i = 1, 52 do table.insert(carrier.stkC1, 'tcRing' .. i) end
+    local TOWER_C1 = { 'tpInit','tpInitL','tpPt3','tpPt3L','tpDwL' }
     -- beta58: the bottom COMMENCING table (tm*) is RETIRED — replaced by the
     -- LEVEL-OFF radar (lvl*, 700-1600 ft side profile: commence→break + spin).
     -- tm* widgets stay in the dlg but are force-hidden every showTab.
-    local HIDDEN_WIDGETS = { 'tmHdr', 't3Hdr' }   -- t3Hdr: duplicate of lblTwrOhHdr
+    local HIDDEN_WIDGETS = { 'tmHdr', 't3Hdr',    -- t3Hdr: duplicate of lblTwrOhHdr
+        -- beta70: the angels ladders are retired (the stack radar's datablocks
+        -- and the marshal table carry the altitude)
+        'tcSvBg','tcSvBT','tcSvBB','tcSvBL','tcSvBR',
+        'lblMarStackHdr','sBoxT','sBoxB','sBoxL','sBoxR','sBoxSep','sBoxV','sBoxHd',
+        'lblStkH1','lblStkH2',
+        'lblStkA2','lblStkA3','lblStkA4','lblStkA5','lblStkA6','lblStkA7',
+        'sRung2','sRung3','sRung4','sRung5','sRung6' }
+    for i = 1, 9  do table.insert(HIDDEN_WIDGETS, 'tcSvG' .. i); table.insert(HIDDEN_WIDGETS, 'tcSvA' .. i) end
+    for i = 1, 10 do table.insert(HIDDEN_WIDGETS, 'tcSv' .. i) end
+    for i = 1, 12 do table.insert(HIDDEN_WIDGETS, 'stkSlot' .. i) end
     for _, s in base.ipairs({ 'BT','BB','BL','BR','Sep','V1','V2','V3','V4','H1','H2','H3','H4','H5' }) do
         table.insert(HIDDEN_WIDGETS, 'tm' .. s)
     end
@@ -245,15 +303,15 @@ local function load()
     for i = 1, 4 do table.insert(TOWER_C3, 't3LR' .. i) end
     for i = 1, 7 do table.insert(TOWER_C3, 't3RtT' .. i) end
     for i = 1, 7 do table.insert(TOWER_C3, 't3RtB' .. i) end
-    for i = 1, 9  do table.insert(TOWER_WIDGETS, 'tcSvG' .. i) end
-    for i = 1, 9  do table.insert(TOWER_WIDGETS, 'tcSvA' .. i) end
-    for i = 1, 12 do table.insert(TOWER_WIDGETS, 'tcDot' .. i) end
-    for i = 1, 12 do table.insert(TOWER_WIDGETS, 'tcLbl' .. i) end
+    for i = 1, 12 do
+        table.insert(TOWER_WIDGETS, 'tpDot' .. i); table.insert(TOWER_WIDGETS, 'tpLbl' .. i)
+        table.insert(TOWER_WIDGETS, 'tpv' .. i .. 'a'); table.insert(TOWER_WIDGETS, 'tpv' .. i .. 'b')
+    end
+    for i = 1, 8 do table.insert(TOWER_WIDGETS, 'tpHold' .. i); table.insert(TOWER_WIDGETS, 'tpHoldL' .. i) end
     for i = 1, 12 do
         table.insert(TOWER_WIDGETS, 'tvec' .. i .. 'a')
         table.insert(TOWER_WIDGETS, 'tvec' .. i .. 'b')
     end
-    for i = 1, 10 do table.insert(TOWER_WIDGETS, 'tcSv'  .. i) end
     for i = 1, 8  do table.insert(TOWER_WIDGETS, 'tsBtn' .. i) end
     for i = 1, 5  do table.insert(TOWER_WIDGETS, 'tdBtn' .. i) end
     for _, p in base.ipairs({ 'ts', 'td' }) do
@@ -278,10 +336,8 @@ local function load()
         'lblMarCaseHdr','btnCaseM1','btnCaseM2','btnCaseM3','btnMarshalBroadcast',
         'lblMotherHdr','lblBoat1','lblBoat2',
         'mCardN','mCardE','mCardS','mCardW',
-        'lblMarStackHdr','sBoxT','sBoxB','sBoxL','sBoxR','sBoxSep','sBoxV',
-        'lblStkH1','lblStkH2',
-        'lblStkA2','lblStkA3','lblStkA4','lblStkA5','lblStkA6','lblStkA7',
-        'sRung2','sRung3','sRung4','sRung5','sRung6',
+        -- beta70: the stack radar, under the CCZ tracker (was on TOWER)
+        'lblTwrOhHdr','tcBg','tcBT','tcBB','tcBL','tcBR',
         'lblMTblHdr',
         'mTblBT','mTblBB','mTblBL','mTblBR','mTblHL',
         'mTblV1','mTblV2','mTblV3','mTblV4','mTblV5',
@@ -293,8 +349,10 @@ local function load()
         'btnWind2h','btnWind4h','btnWind8h',
     }
     for i = 1,  5 do table.insert(MARSHALL_WIDGETS, 'rowMarCall' .. i) end
-    for i = 1, 12 do table.insert(MARSHALL_WIDGETS, 'stkSlot' .. i) end
+    for i = 1, 12 do table.insert(MARSHALL_WIDGETS, 'tcDot' .. i); table.insert(MARSHALL_WIDGETS, 'tcLbl' .. i) end
     for i = 1, 12 do table.insert(MARSHALL_WIDGETS, 'cczDot' .. i) end
+    for i = 1, 16 do table.insert(MARSHALL_WIDGETS, 'cczNear' .. i) end
+    table.insert(MARSHALL_WIDGETS, 'lblCczNear')
     for i = 1, 12 do
         table.insert(MARSHALL_WIDGETS, 'mvec' .. i .. 'a')
         table.insert(MARSHALL_WIDGETS, 'mvec' .. i .. 'b')
@@ -309,7 +367,7 @@ local function load()
     -- list + conga toggle.  The deck image (dbImg) is gated separately by
     -- showTab (like the MARSHALL radar image), so it is NOT in this list.
     local DECKBOSS_WIDGETS = {
-        'lblDbHdr',
+        'lblDbHdr','lblDbHdrBg','lblDbHdrLn','lblDbHdrMeta',
         -- deck-area frame + no-image hint (under the image)
         'dbBg','dbBT','dbBB','dbBL','dbBR','lblDbImgHint',
         -- Aircraft slot pool
@@ -317,18 +375,28 @@ local function load()
         'spotDb9','spotDb10','spotDb11','spotDb12','spotDb13','spotDb14','spotDb15','spotDb16',
         'dbDot1','dbDot2','dbDot3','dbDot4','dbDot5','dbDot6','dbDot7','dbDot8',
         'dbDot9','dbDot10','dbDot11','dbDot12','dbDot13','dbDot14','dbDot15','dbDot16',
-        -- On-deck list
-        'lblDbOnDeckHdr','lblDbOnDeckCols',
-        'rowDbOnDeck1','rowDbOnDeck2','rowDbOnDeck3','rowDbOnDeck4','rowDbOnDeck5',
-        'rowDbOnDeck6','rowDbOnDeck7','rowDbOnDeck8','rowDbOnDeck9','rowDbOnDeck10',
-        -- Conga toggle
-        'lblDbCongaState','btnDbConga','lblDbCongaHint',
-        -- beta43: SHIP SYSTEMS relocated from CARRIER (lights + beacons)
-        'lblDbSysHdr',
+        -- On-deck table (beta62: one label per cell + zebra strips)
+        'lblDbOnDeckHdr','lblDbOnDeckHdrBg','lblDbOnDeckHdrLn','lblDbOnDeckHdrMeta',
+        'dbColM','dbColA','dbColX','dbColZ',
+        'dbZ2','dbZ4','dbZ6','dbZ8','dbZ10',
+        -- Conga OFF | ON
+        'lblDbCongaCap','btnDbCongaOff','btnDbCongaOn','lblDbCongaHint',
+        -- SHIP SYSTEMS cards (lights + beacons).  led*On is NOT listed: paintSys
+        -- shows each one only while that beacon was last commanded ON.
+        'lblDbSysHdr','lblDbSysHdrBg','lblDbSysHdrLn','lblDbSysHdrMeta',
+        'cardLtBg','cardLtT','cardLtB','cardLtL','cardLtR',
+        'cardBcBg','cardBcT','cardBcB','cardBcL','cardBcR',
         'lblLights','btnLightsOff','btnLightsAuto','btnLightsNav','btnLightsLaunch','btnLightsRecovery',
-        'lblTacan','btnTacanOn','btnTacanOff','lblIcls','btnIclsOn','btnIclsOff',
-        'lblLink4','btnLink4On','btnLink4Off','lblAcls','btnAclsOn','btnAclsOff',
+        'lblBeacons',
+        'ledTacanOff','ledIclsOff','ledLink4Off','ledAclsOff',
+        'lblTacan','btnTacanRestart','lblIcls','btnIclsRestart',
+        'lblLink4','btnLink4Restart','lblAcls','btnAclsRestart',
     }
+    for i = 1, 10 do
+        for _, col in base.ipairs({ 'M', 'A', 'X', 'Z' }) do
+            table.insert(DECKBOSS_WIDGETS, 'dbR' .. i .. col)
+        end
+    end
     -- (ELEVATOR tab removed — experimental setElevatorCommand test bed dropped.)
     -- LSO: racetrack visual (landmarks + outline + aircraft slot pool) +
     -- lights + PLAT cam (NVG / RESET CAM only) + ship + events.
@@ -341,9 +409,9 @@ local function load()
         'lvec1a','lvec1b','lvec2a','lvec2b','lvec3a','lvec3b','lvec4a','lvec4b',
         'lvec5a','lvec5b','lvec6a','lvec6b','lvec7a','lvec7b','lvec8a','lvec8b',
         -- LSO lights
-        'lblLightsHdr','btnWaveOff','btnCut',
+        'lblLightsHdr','btnWaveOff','btnRogerBall','btnAddPower',
         -- PLAT camera
-        'lblLsoNvg', 'btnResetCam', 'lblNvgVal',
+        'lblLsoNvg', 'btnNvgOff', 'btnNvgOn', 'lblNvgVal',
         'ledNvg1','ledNvg2','ledNvg3','ledNvg4','ledNvg5',
         'ledNvg6','ledNvg7','ledNvg8','ledNvg9','ledNvg10',
         'lblTick0','lblTick50','lblTick100',
@@ -354,8 +422,7 @@ local function load()
         -- Groove timer
         'lblGrooveHdr', 'lblGrooveTimer', 'lblGrooveLast',
         -- beta43: ON APPROACH list (deadspot bridge)
-        'lblLsoApproachHdr', 'lblLsoApproachCols',
-        'rowLsoApp1', 'rowLsoApp2', 'rowLsoApp3', 'rowLsoApp4',
+        'lblLsoApproachHdr',
     }
 
     -- v1.3-beta29: register the drawn-scope widgets (solid fills, rings,
@@ -385,6 +452,28 @@ local function load()
     -- (beta32: the DECKBOSS box-drawn silhouette is gone — replaced by the
     -- deck image (dbImg, gated by showTab) + frame/hint enumerated above.)
 
+    -- beta63 restyle: section strips, table-head strips, the MARSHALL control
+    -- dock and the LSO approach table cells.
+    for _, n in base.ipairs({ 'twrTopBg','twrTopLn','tsHdrBg','tsHdrLn','tsHd','tdHdrBg','tdHdrLn','tdHd' }) do
+        table.insert(TOWER_WIDGETS, n)
+    end
+    table.insert(TOWER_C1, 'lvlHdrBg'); table.insert(TOWER_C1, 'lvlHdrLn')
+    for _, n in base.ipairs({ 'marTopBg','marTopLn','lblMarRadioHdrBg','lblMarRadioHdrLn',
+                              'lblMotherHdrBg','lblMotherHdrLn','marStkBg','marStkLn',
+                              'mTblHd','marDockBg','marDockLn' }) do
+        table.insert(MARSHALL_WIDGETS, n)
+    end
+    for _, n in base.ipairs({ 'lsoTopBg','lsoTopLn','lblLightsHdrBg','lblLightsHdrLn',
+                              'lblLsoNvgBg','lblLsoNvgLn','lblShipHdrBg','lblShipHdrLn',
+                              'lblEventsHdrBg','lblEventsHdrLn','lblGrooveHdrBg','lblGrooveHdrLn',
+                              'lblLsoApproachHdrBg','lblLsoApproachHdrLn',
+                              'lsoColM','lsoColP','lsoColA','lsoColG','lsoZ2','lsoZ4' }) do
+        table.insert(LSO_WIDGETS, n)
+    end
+    for i = 1, 4 do
+        for _, k in base.ipairs({ 'M', 'P', 'A', 'G' }) do table.insert(LSO_WIDGETS, 'lsoR' .. i .. k) end
+    end
+
     -- Skins for the LED bar segments. setSkin(table) on a Static accepts a
     -- table in this shape. LIT = bright NVG green, DIM = near-black so the
     -- unlit cells fade into the panel background.
@@ -404,8 +493,8 @@ local function load()
             },
         }
     end
-    local LED_SKIN_LIT = makeLedSkin('0x60ff80ff')
-    local LED_SKIN_DIM = makeLedSkin('0x202020ff')
+    local LED_SKIN_LIT = makeLedSkin('0x3ddc84ff')
+    local LED_SKIN_DIM = makeLedSkin('0x26323aff')
     -- (rebuilt scale-aware by rebuildRowSkins each window spawn)
 
     -- --------------------------------------------------------- show / hide ---
@@ -450,6 +539,74 @@ local function load()
         logInfo('toggle -> ' .. tostring(carrier.visible))
     end
 
+    -- ── beta62 FLAT CONTROL SKINS ─────────────────────────────────────────
+    -- Runtime copies of the dlg's flat button skins (same colours — keep them in
+    -- step with carrier-gui.dlg) plus the lit variants.  Rebuilt each window
+    -- spawn so the font tracks the live UI scale.
+    local function flatBtnSkin(fill, hover, press, edge, text, textHover, size)
+        local function nine(col)
+            return { center_center = col,
+                     center_bottom = edge, center_top = edge,
+                     left_bottom = edge, left_center = edge, left_top = edge,
+                     right_bottom = edge, right_center = edge, right_top = edge,
+                     insets = { bottom = 1, left = 1, right = 1, top = 1 } }
+        end
+        local function txt(color)
+            return { blur = 0, color = color, font = 'DejaVuLGCSansCondensed-Bold.ttf',
+                     fontSize = math.floor((size or 12) * (carrier.uiScale or 1) + 0.5), lineHeight = 0,
+                     horzAlign = { type = 'middle' }, vertAlign = { type = 'middle' },
+                     shadowOffset = { horz = 0, vert = 0 } }
+        end
+        return {
+            params = { name = 'buttonSkin_msg',
+                       insets = { bottom = 1, left = 1, right = 1, top = 1 },
+                       minSize = { horz = 0, vert = 0 } },
+            states = {
+                released = { [1] = { bkg = nine(fill),  text = txt(text) } },
+                hover    = { [1] = { bkg = nine(hover), text = txt(textHover) } },
+                pressed  = { [1] = { bkg = nine(press), text = txt(textHover) } },
+                disabled = { [1] = { bkg = nine(fill),  text = txt('0x55626bff') } },
+            },
+        }
+    end
+    -- one table so the lit variants cost a single local/upvalue
+    local FLAT = {}
+    local function rebuildFlatSkins()
+        FLAT.tab    = flatBtnSkin('0x11171bff', '0x1a2228ff', '0x151c21ff', '0x11171bff', '0x7f8d97ff', '0xd7dee3ff', 13)
+        FLAT.tabOn  = flatBtnSkin('0x151c21ff', '0x1a2228ff', '0x151c21ff', '0x151c21ff', '0xf2b13cff', '0xf2b13cff', 13)
+        FLAT.seg    = flatBtnSkin('0x1a2228ff', '0x222c33ff', '0x2a3640ff', '0x2f3d47ff', '0x9aa7b0ff', '0xd7dee3ff', 12)
+        FLAT.segOn  = flatBtnSkin('0x1f6b45ff', '0x257a50ff', '0x1f6b45ff', '0x2f8f5fff', '0xeafff3ff', '0xffffffff', 12)   -- lit: on
+        FLAT.segSel = flatBtnSkin('0x3a4650ff', '0x445260ff', '0x3a4650ff', '0x55656eff', '0xeef2f4ff', '0xffffffff', 12)   -- lit: off
+        FLAT.segAmber = flatBtnSkin('0x3a2f14ff', '0x4a3c18ff', '0x3a2f14ff', '0xf2b13cff', '0xf2b13cff', '0xffd27aff', 12)   -- lit: active CASE
+        FLAT.wave     = flatBtnSkin('0x3a1719ff', '0x4d1d20ff', '0x6a2327ff', '0x8a2f35ff', '0xff9a9aff', '0xffd0d0ff', 16)
+        FLAT.waveLit  = flatBtnSkin('0xd23b3bff', '0xe04a4aff', '0xd23b3bff', '0xff8080ff', '0xffffffff', '0xffffffff', 16)
+        FLAT.cut      = flatBtnSkin('0x14321fff', '0x1a4229ff', '0x1f6b45ff', '0x2f8f5fff', '0x8fe8b5ff', '0xd6ffe6ff', 16)
+        FLAT.cutLit   = flatBtnSkin('0x2fbf71ff', '0x3ddc84ff', '0x2fbf71ff', '0x9af5c4ff', '0x06210fff', '0x06210fff', 16)
+    end
+    rebuildFlatSkins()
+    local function setBtnSkin(name, skin)
+        local w = carrier.window and carrier.window[name]
+        if w and skin then base.pcall(function() w:setSkin(skin) end) end
+    end
+
+    -- SHIP SYSTEMS last-commanded state.  flag -> { group, button, off = true? }
+    local SYS_FLAGS = {
+        [10] = { 'lights', 'btnLightsOff', off = true }, [11] = { 'lights', 'btnLightsAuto' },
+        [12] = { 'lights', 'btnLightsNav' },             [13] = { 'lights', 'btnLightsLaunch' },
+        [14] = { 'lights', 'btnLightsRecovery' },
+    }
+    -- Beacon RESTART (beta69): key -> { off flag, on flag, name }.  The light
+    -- and the lit button show only while the beacon is off mid-restart.
+    local SYS_LED = { Tacan = { 1, 2, 'TACAN' }, Icls = { 3, 4, 'ICLS' }, Link4 = { 5, 6, 'LINK 4' }, Acls = { 7, 8, 'ACLS' } }
+    local TAB_BTN = { marshall = 'btnTabMarshall', stack = 'btnTabStack', tower = 'btnTabTower', lso = 'btnTabLso', deckboss = 'btnTabDeckboss' }
+    -- four tabs at 124 px, or five at 99 px with STACK in the instrument cases
+    carrier.tabOrder = function()
+        if carrier.recoveryCase == 'II' or carrier.recoveryCase == 'III' then
+            return { 'marshall', 'stack', 'tower', 'lso', 'deckboss' }, 99
+        end
+        return { 'marshall', 'tower', 'lso', 'deckboss' }, 124
+    end
+
     -- ------------------------------------------------------ tab switching ---
     local function setWidgetVisible(name, vis)
         local w = carrier.window and carrier.window[name]
@@ -462,6 +619,12 @@ local function load()
     local function setText(name, text)
         local w = carrier.window and carrier.window[name]
         if w then base.pcall(function() w:setText(text) end) end
+    end
+    -- hover text (v2.0): the web panel shows it in a box under the mouse;
+    -- the classic panel passes it to dxgui's own tooltip
+    local function setTip(name, text)
+        local w = carrier.window and carrier.window[name]
+        if w then base.pcall(function() if w.setTooltipText then w:setTooltipText(text or '') end end) end
     end
 
     -- UI SCALE (beta55): the dlg has a pure-arithmetic `local SCALE = N.NN`
@@ -550,8 +713,8 @@ local function load()
         ROWSKIN_RED = mkRowSkin('0xff4040ff')
         carrier._altRed = {}
         local lh = math.floor(32 * (UI_SCALE or 1) + 0.5)
-        LED_SKIN_LIT = makeLedSkin('0x60ff80ff', lh)
-        LED_SKIN_DIM = makeLedSkin('0x202020ff', lh)
+        LED_SKIN_LIT = makeLedSkin('0x3ddc84ff', lh)
+        LED_SKIN_DIM = makeLedSkin('0x26323aff', lh)
     end
     -- altFt: true altitude; assignedAng: angels (thousands) or nil = no check
     local function setAltCell(name, altFt, assignedAng)
@@ -603,7 +766,16 @@ local function load()
     local CONGA_POOL = 56
     local function applyConga()
         local show = (carrier.tab == 'deckboss') and carrier.congaOn
-        if not show then
+        -- beta69: with the artwork installed the route is a second deck picture
+        -- (art_deck_conga.tga) shown in place of the plain one; the dots stay
+        -- parked.  Without it the dots below draw the route as before.
+        local pic = carrier.art ~= nil and carrier.art.artConga == true
+        setWidgetVisible('artConga', pic and show or false)
+        if pic and carrier.tab == 'deckboss' then
+            setWidgetVisible('dbImg',   not show and carrier.deckImgOk == true)
+            setWidgetVisible('dbImgSG', not show and carrier.deckImgSG == true)
+        end
+        if pic or not show then
             for i = 1, CONGA_POOL do setBounds('congaDot' .. i, -300, -300, 8, 8) end
             return
         end
@@ -638,9 +810,43 @@ local function load()
         end
     end
 
+    -- Light the last-commanded lights / beacon / conga choices (beta62).
+    local function paintSys()
+        carrier.sys = carrier.sys or {}
+        for flag, e in base.pairs(SYS_FLAGS) do
+            local sel = (carrier.sys[e[1]] == flag)
+            setBtnSkin(e[2], sel and (e.off and FLAT.segSel or FLAT.segOn) or FLAT.seg)
+        end
+        for key in base.pairs(SYS_LED) do
+            local busy = carrier.restart ~= nil and carrier.restart[key] ~= nil
+            setWidgetVisible('led' .. key .. 'On', carrier.tab == 'deckboss' and busy)
+            setBtnSkin('btn' .. key .. 'Restart', busy and FLAT.segOn or FLAT.seg)
+        end
+        setBtnSkin('btnDbCongaOn',  carrier.congaOn and FLAT.segOn or FLAT.seg)
+        setBtnSkin('btnDbCongaOff', carrier.congaOn and FLAT.seg or FLAT.segSel)
+        for cs, name in base.pairs({ I = 'btnCaseM1', II = 'btnCaseM2', III = 'btnCaseM3' }) do
+            setBtnSkin(name, (carrier.recoveryCase == cs) and FLAT.segAmber or FLAT.seg)
+        end
+    end
+    -- Active tab: amber text + the amber underline parked beneath it.
+    local function paintTabs(tab)
+        for t, name in base.pairs(TAB_BTN) do
+            setBtnSkin(name, (t == tab) and FLAT.tabOn or FLAT.tab)
+        end
+        local order, w = carrier.tabOrder()
+        setBounds('btnTabStack', -300, -300, 99, 26)
+        setBounds('tabUnder', -300, -300, w, 2)
+        for i, t in base.ipairs(order) do
+            setBounds(TAB_BTN[t], 6 + (i - 1) * w, 4, w, 26)
+            if t == tab then setBounds('tabUnder', 6 + (i - 1) * w, 29, w, 2) end
+        end
+    end
+
     local function showTab(tab)
         -- pre-login the LOGIN tab owns the window, no exceptions
         if tab ~= 'login' and not carrier.loggedIn then tab = 'login' end
+        -- STACK exists in the instrument cases only
+        if tab == 'stack' and carrier.recoveryCase ~= 'II' and carrier.recoveryCase ~= 'III' then tab = 'marshall' end
         carrier.tab = tab
         local loginVis    = (tab == 'login')
         local marshallVis = (tab == 'marshall')
@@ -654,6 +860,7 @@ local function load()
         for _, n in base.ipairs(TOWER_WIDGETS)    do setWidgetVisible(n, towerVis)    end
         for _, n in base.ipairs(LSO_WIDGETS)      do setWidgetVisible(n, lsoVis)      end
         for _, n in base.ipairs(DECKBOSS_WIDGETS) do setWidgetVisible(n, deckbossVis) end
+        for _, n in base.ipairs(carrier.STACK_W)  do setWidgetVisible(n, tab == 'stack') end
         -- Case-specific drawings.  CASE II is a HYBRID — instrument marshal like
         -- III, visual terminal like I:
         --   TOWER — marshal-holding racetrack (t3*) for II & III; the 5 nm
@@ -664,23 +871,48 @@ local function load()
         local case       = carrier.recoveryCase
         local towerInstr = (case == 'II' or case == 'III')
         local lsoInstr   = (case == 'III')
+        setWidgetVisible('btnTabStack', (not loginVis) and towerInstr)
         for _, n in base.ipairs(TOWER_C1) do setWidgetVisible(n, towerVis and not towerInstr) end
-        for _, n in base.ipairs(TOWER_C3) do setWidgetVisible(n, towerVis and towerInstr)     end
+        -- beta70: the stack radar is on MARSHALL (circle for CASE I, marshal
+        -- radial for II and III)
+        for _, n in base.ipairs(carrier.stkC1) do setWidgetVisible(n, marshallVis and not towerInstr) end
+        for _, n in base.ipairs(TOWER_C3) do setWidgetVisible(n, marshallVis and towerInstr)     end
         for _, n in base.ipairs(LSO_C1)   do setWidgetVisible(n, lsoVis   and not lsoInstr)   end
         for _, n in base.ipairs(LSO_C3)   do setWidgetVisible(n, lsoVis   and lsoInstr)       end
         -- Radar scope image overlay: only on MARSHALL, and only if the bundled
         -- TGA is present in the DCS install (else the dot rings show through).
         setWidgetVisible('mScopeImg', marshallVis and carrier.radarImgOk == true)
+        setWidgetVisible('mScopeImgSG', marshallVis and carrier.radarImgSG == true)
         -- DECKBOSS deck image: show only when its TGA is installed; otherwise
         -- the dark frame + "run the LSO patch" hint show instead.
         setWidgetVisible('dbImg',        deckbossVis and carrier.deckImgOk == true)
-        setWidgetVisible('lblDbImgHint', deckbossVis and carrier.deckImgOk ~= true)
+        setWidgetVisible('dbImgSG',      deckbossVis and carrier.deckImgSG == true)
+        setWidgetVisible('lblDbImgHint', deckbossVis and carrier.deckImgOk ~= true
+                                         and carrier.deckImgSG ~= true)
+        -- beta68 drawn artwork: the picture for this tab and case sits on top
+        -- of the old dot-built drawing, which the dialog keeps one layer down.
+        for _, a in base.ipairs(carrier.artList) do
+            local on = (tab == a.tab) and carrier.art ~= nil and carrier.art[a.widget] == true
+            if on and a.instr ~= nil then
+                local instr = towerInstr                    -- the stack radar: II and III are instrument
+                if a.tab == 'lso' or a.pat then instr = lsoInstr end
+                on = (instr == a.instr)
+            end
+            if not a.conga then setWidgetVisible(a.widget, on) end      -- applyConga() below owns that one
+        end
+        if carrier.art and carrier.art.artMar then
+            -- the old see-through ring overlay shares the picture's layer
+            setWidgetVisible('mScopeImg', false)
+            setWidgetVisible('mScopeImgSG', false)
+        end
         -- shared status bar: noise on the login screen (bridge warnings are
         -- irrelevant before a mode is chosen) — hide it there
         setWidgetVisible('lblStatus', not loginVis)
         -- retired widgets (dlg keeps them; never shown)
         for _, n in base.ipairs(HIDDEN_WIDGETS) do setWidgetVisible(n, false) end
         applyConga()   -- re-draw / hide the conga overlay for this tab
+        paintTabs(tab)
+        paintSys()
         logInfo('tab -> ' .. tab)
     end
 
@@ -692,6 +924,29 @@ local function load()
     -- and the NVG-amplified output. 0% = normal feed, 100% = full NVG.
     -- File IPC because the SC dxgui dialog runs in a different Lua state.
     local NVG_FILE = 'carriergui_nvg.txt'
+    local NVG_MISSING_TEXT = 'PLAT NVG patch missing - run Enable-LsoTools'
+
+    -- Is the LSO-tools patch (PLATCameraUI.lua reader + gui.fx mixer) present in
+    -- the DCS install?  true / false / nil (could not read).  Every DCS update
+    -- restores the stock files, which leaves the dial dead and the feed green.
+    local function lsoPatchInstalled()
+        local function has(rel, marker)
+            local ok, r = base.pcall(function()
+                local f = io.open(rel, 'r')
+                if not f then return nil end
+                local s = f:read('*a') or ''
+                f:close()
+                return s:find(marker, 1, true) ~= nil
+            end)
+            if ok then return r end
+            return nil
+        end
+        local luaRel = 'Mods\\tech\\Supercarrier\\PLATCameraUI\\PLATCameraUI.lua'
+        local lua = has(luaRel, 'CARRIERGUI_LSO_TOOLS')
+        if lua == false then lua = has(luaRel, 'PLATCAM_NVG_v1') end   -- standalone PlatCamNVG patch
+        local fx = has('Bazar\\shaders\\MissionEditor\\gui.fx', '_amp')
+        return lua, fx
+    end
 
     local function writeNvgState()
         local path = lfs.writedir() .. NVG_FILE
@@ -711,8 +966,14 @@ local function load()
         -- Big centre readout: "OFF" at zero, "NN%" otherwise.
         if carrier.window.lblNvgVal then
             local txt = (g <= 0) and 'OFF' or (tostring(g) .. '%')
+            -- DCS updates wipe the PLAT shader patch; without it the dial does
+            -- nothing and the feed stays stock green.  Don't pretend otherwise.
+            if carrier.nvgPatch == 'onoff' then txt = (g <= 0) and 'OFF' or 'ON' end
+            if carrier.nvgPatch == false then txt = 'N/A' end
             base.pcall(function() carrier.window.lblNvgVal:setText(txt) end)
         end
+        setBtnSkin('btnNvgOff', (g <= 0) and FLAT.segSel or FLAT.seg)
+        setBtnSkin('btnNvgOn',  (g > 0)  and FLAT.segOn  or FLAT.seg)
         -- 10 LED bar segments. Segment N (1..10) lit IFF gain >= N*10.
         for i = 1, 10 do
             local led = carrier.window['ledNvg' .. i]
@@ -839,10 +1100,13 @@ local function load()
         return 0
     end
     carrier.resetMagvarInit = function() _mvInited = false end
-    -- TRUE degrees -> MAGNETIC for display (integer, 0..359).
+    -- Heading -> MAGNETIC for display (integer, 0..359).  The game's "magnetic"
+    -- is the map-grid heading minus variation, and its own readouts cut the
+    -- decimals off instead of rounding (PLAT cam: string.format('SH %03d DEG')
+    -- of 263.7 shows 263).  Do the same so BRC here matches the PLAT cam.
     local function mag(h)
         if not h then return h end
-        return math.floor((h - (carrier.magvar or 0)) % 360 + 0.5)
+        return math.floor((h - (carrier.magvar or 0)) % 360 + 0.0001) % 360
     end
     carrier.mag = mag   -- expose for readers defined earlier in the file
 
@@ -1312,11 +1576,16 @@ local okQ, resQ = pcall(function()
                             -- ABEAM -> 180 (descending left turn ~300') -> GROOVE
                             -- (lined up on final, low, closing) -> TRAP.
                             -- Thresholds in metres/deg — TUNE vs live AI.
+                            -- beta69: the landing pattern tops out at 1,200 ft (spin);
+                            -- the overhead stack starts at 2,000.  Above 1,600 ft a jet
+                            -- is holding, whatever its heading, and gets no pattern name.
                             local point = 'enroute'
-                            if nm <= 4 then
+                            if nm <= 4 and altM > 490 then
+                                point = 'STACK'
+                            elseif nm <= 4 then
                                 local dBRC  = math.abs(angDelta(achdg, hdg))
                                 local dREC  = math.abs(angDelta(achdg, norm(hdg + 180)))
-                                if nm < 0.45 then
+                                if nm < 0.45 and altM < 90 then
                                     point = 'TRAP'
                                 elseif acAhead < 300 and math.abs(acStbd) < 650 and altM < 150 and closing and dBRC < 60 then
                                     point = 'GROOVE'
@@ -1343,11 +1612,13 @@ local okQ, resQ = pcall(function()
                             local fbR = math.rad(fb)
                             local jy  = ( dx * math.cos(fbR) + dz * math.sin(fbR)) / NM
                             local jx  = (-dx * math.sin(fbR) + dz * math.cos(fbR)) / NM
-                            -- Phase around the CASE I holding circle (centre 5 nm
-                            -- to PORT of the ship, boat on the right edge):
-                            -- pt1 = 0deg, pt2 = 90, pt3 = 180, pt4 = 270 (CCW).
-                            local PR    = 5
-                            local phase = norm(math.deg(math.atan2(jy, jx + PR)))
+                            -- Phase around the CASE I holding circle: 5 nm ACROSS,
+                            -- tangent to the BRC with point 1 overhead the ship, so
+                            -- its centre is 2.5 nm to PORT (beta69: was 5 nm, which
+                            -- put point 3 at the centre).  Measured in the ship's
+                            -- heading frame.  pt1 = 0deg, pt2 = 90, pt3 = 180, pt4 = 270.
+                            local PR    = 2.5
+                            local phase = norm(math.deg(math.atan2(acAhead / NM, acStbd / NM + PR)))
 
                             -- HOLD / CHARLIE / COMMENCING state machine.  A jet
                             -- only commences once it has been Charlie'd (from the
@@ -1650,10 +1921,10 @@ return 'ERR|' .. tostring(resE)
         local rows, commencing = {}, {}
         for line in content:gmatch('[^\r\n]+') do
             local modex, brg, nm, alt, ias, role, ahdg =
-                line:match('([^|]+)|(%-?%d+)|(%-?[%d%.]+)|(%-?%d+)|(%-?%d+)|(%a+)|(%-?%d+)')
+                line:match('([^|]+)|(%-?[%d%.]+)|(%-?[%d%.]+)|(%-?%d+)|(%-?%d+)|(%a+)|(%-?%d+)')
             if not modex then  -- back-compat (older bridge w/o heading field)
                 modex, brg, nm, alt, ias, role =
-                    line:match('([^|]+)|(%-?%d+)|(%-?[%d%.]+)|(%-?%d+)|(%-?%d+)|(%a+)')
+                    line:match('([^|]+)|(%-?[%d%.]+)|(%-?[%d%.]+)|(%-?%d+)|(%-?%d+)|(%a+)')
             end
             if modex and role ~= 'TKR' then
                 local rec = { modex = modex, brg = tonumber(brg) or 0,
@@ -1663,7 +1934,13 @@ return 'ERR|' .. tostring(resE)
                 else table.insert(commencing, rec) end
             end
         end
-        table.sort(rows, function(a, b) return a.nm < b.nm end)
+        -- beta72: the stack is listed bottom up (it was nearest first, which
+        -- reshuffled the rows every lap); jets on one level in side-number order
+        table.sort(rows, function(a, b)
+            local la, lb = math.floor(a.alt / 1000 + 0.5), math.floor(b.alt / 1000 + 0.5)
+            if la ~= lb then return la < lb end
+            return a.modex < b.modex
+        end)
         table.sort(commencing, function(a, b) return a.nm < b.nm end)
         -- EAT: LOOKUP ONLY (readCczState is the single assigner/GC owner);
         -- wingmen resolve through their flight lead's entry.
@@ -1699,9 +1976,8 @@ return 'ERR|' .. tostring(resE)
             return best[2]
         end
         setText('lblTwrOhHdr', fb
-            and string.format('MARSHAL HOLDING  ·  FB %03d  ·  RADIAL %03d', mag(fb), mag(radBrg))
-            or  ('MARSHAL HOLDING  ·  CASE ' .. (carrier.recoveryCase or 'III') .. '  ·  radial'))
-        setText('lblTwrSvHdr', 'ANGELS  ·  5 -> 13 k ft')
+            and string.format('HOLDING  ·  FB %03d  ·  RADIAL %03d', mag(fb), mag(radBrg))
+            or  ('HOLDING  ·  CASE ' .. (carrier.recoveryCase or 'III') .. '  ·  radial'))
         for i = 1, 9 do setText('tcSvA' .. i, string.format('%2dk', 14 - i)) end  -- top 13k .. bottom 5k
 
         -- overhead: boat (143,58), radial down (7.87 px/nm).  Project onto the
@@ -1728,17 +2004,23 @@ return 'ERR|' .. tostring(resE)
                     along = r.nm * math.cos(d)
                     cross = r.nm * math.sin(d)
                 end
-                -- zoomed to the marshal band: 15 nm (top) .. 30 nm (bottom).
-                if along < 15 then along = 15 elseif along > 30 then along = 30 end
-                if cross < -7 then cross = -7 elseif cross > 7 then cross = 7 end
-                local x = math.floor(143 + cross * 15.73)
-                local y = math.floor(58 + (along - 15) * (294 - 58) / 15)
+                -- beta72: 15 nm (top) .. 40 nm (bottom), 9.44 px per nm both
+                -- ways (it was 15 .. 30, and the game holds jets out to 38), and a
+                -- TRUE view from above: the ship is up the screen, so a jet
+                -- clockwise of the radial is to the LEFT.  Until now it was
+                -- drawn to the right: the picture was a mirror image, left-hand
+                -- holding looked right-hand and sat on the wrong side of the line.
+                local off = (not radBrg) or along < 14 or along > 41.5 or math.abs(cross) > 12.5
+                if along < 15 then along = 15 elseif along > 40 then along = 40 end
+                local x = math.floor(143 - cross * 9.44 + 0.5)
+                local y = math.floor(58 + (along - 15) * 9.44 + 0.5) + carrier.STK_DY
+                if off then x, y = -300, -300 end       -- not in the marshal area: the table still lists it
                 setBounds('tcDot' .. i, x - 2, y - 2, 5, 5)
-                -- bearing leader in this screen frame: +y = away down the
-                -- radial, +x = right of the radial
-                if r.hdg and radBrg then
+                -- heading leader in this screen frame: +y = away down the
+                -- radial, +x = counter-clockwise of it
+                if r.hdg and radBrg and not off then
                     local d = math.rad(r.hdg - radBrg)
-                    local vx, vy = math.sin(d), math.cos(d)
+                    local vx, vy = -math.sin(d), math.cos(d)
                     setBounds('tvec' .. i .. 'a', x + math.floor(vx * 7 + 0.5) - 1,
                                                   y + math.floor(vy * 7 + 0.5) - 1, 3, 3)
                     setBounds('tvec' .. i .. 'b', x + math.floor(vx * 12 + 0.5) - 1,
@@ -1747,12 +2029,20 @@ return 'ERR|' .. tostring(resE)
                     setBounds('tvec' .. i .. 'a', -300, -300, 3, 3)
                     setBounds('tvec' .. i .. 'b', -300, -300, 3, 3)
                 end
-                if i == 1 then nextX, nextY = x, y end   -- lowest = next to commence
-                local lx = x + 6
-                local ly = freeY(lx, y - 6)
-                table.insert(placed, { x = lx, y = ly })
-                setText('tcLbl' .. i, string.format('%s %dk', r.modex:sub(1, 6), math.floor(r.alt / 1000 + 0.5)))
-                setBounds('tcLbl' .. i, lx, ly, 64, 13)
+                if off then
+                    setText('tcLbl' .. i, '')
+                    setBounds('tcLbl' .. i, -300, -300, 64, 13)
+                else
+                    if not nextX then nextX, nextY, carrier.t3Next = x, y, r.modex end   -- lowest in the area = next to commence
+                    -- the pattern is only 27 px wide at this scale: the names go in
+                    -- a column to the right of it, level with their jets
+                    local lx = 192
+                    local ly = freeY(lx, y - 6)
+                    if ly > 283 + carrier.STK_DY then ly = 283 + carrier.STK_DY end
+                    table.insert(placed, { x = lx, y = ly })
+                    setText('tcLbl' .. i, string.format('%s %dk', r.modex:sub(1, 6), math.floor(r.alt / 1000 + 0.5)))
+                    setBounds('tcLbl' .. i, lx, ly, 64, 13)
+                end
             else
                 setBounds('tcDot' .. i, -300, -300, 5, 5)
                 setText('tcLbl' .. i, '')
@@ -1767,12 +2057,13 @@ return 'ERR|' .. tostring(resE)
         -- and +1 DME up the radial, the bottom jet is always the one commencing.
         if nextX then
             setBounds('t3Comm', nextX - 6, nextY - 6, 13, 13)
-            setText('t3CommL', string.format('%s  NEXT', rows[1].modex:sub(1, 6)))
-            setBounds('t3CommL', nextX + 10, nextY - 7, 120, 13)
+            setText('t3CommL', string.format('%s  NEXT', (carrier.t3Next or ''):sub(1, 6)))
+            setBounds('t3CommL', 22, 52 + carrier.STK_DY, 120, 13)
         else
             setBounds('t3Comm', -300, -300, 13, 13)
-            setText('t3CommL', 'COMMENCE 21/6k')
-            setBounds('t3CommL', 147, 148, 120, 13)
+            -- the drawn picture carries this caption itself (beta68)
+            setText('t3CommL', (carrier.art and carrier.art.artTwr3) and '' or 'COMMENCE 21/6k')
+            setBounds('t3CommL', 147, 108 + carrier.STK_DY, 120, 13)
         end
 
         -- altitude ladder (right): 13k -> top(56), 5k -> bottom(290).
@@ -1823,10 +2114,182 @@ return 'ERR|' .. tostring(resE)
         end
     end
 
-    local PR = 5                       -- holding-circle radius (nm)
+    -- ═══ STACK TAB (beta72) — the marshal stack from above and from the side ═══
+    -- One DME scale for both views: ship at the right (x 488 in the picture),
+    -- 10.6 px per nm, 45 nm at the left edge.  PLAN: the marshal radial runs
+    -- along y 70; inbound jets fly to the right and a pilot's left is up, so it
+    -- is a true view from above (not mirrored).  SIDE: 0 ft at y 362, 14.8 px
+    -- per 1,000 ft.  Outside 8 nm the jets come from the CCZ feed, inside it
+    -- from the pattern feed.  Geometry in Tools/gen_scope_art.py stack_case3().
+    carrier.readStackTab = function()
+        if carrier.tab ~= 'stack' then return end
+        local OX, OY, XS, PXNM, YR, Y0, PXK = 14, 54, 488, 10.6, 70, 362, 14.8
+        local fb = carrier.shipFB
+        local rad = fb and ((fb + 180) % 360) or nil
+        setText('skMeta', fb and string.format('FB %03d  ·  RADIAL %03d', mag(fb), mag(rad)) or 'no final bearing yet')
+        setText('skNoArt', (carrier.art and carrier.art.artStk) and ''
+            or 'art_stack_case3.tga is not next to the hook: reinstall CarrierGUI')
+        local jets = {}
+        if fb then
+            local content = (carrier.q and carrier.q.ccz) or ''
+            if content == '' and not carrier.olympusActive then content = slurp(CCZ_FILE_V13) end
+            for line in content:gmatch('[^\r\n]+') do
+                local modex, brg, nm, alt, gs, role, ahdg =
+                    line:match('([^|]+)|(%-?[%d%.]+)|(%-?[%d%.]+)|(%-?%d+)|(%-?%d+)|(%a+)|(%-?%d+)')
+                if not modex then
+                    modex, brg, nm, alt, gs, role =
+                        line:match('([^|]+)|(%-?[%d%.]+)|(%-?[%d%.]+)|(%-?%d+)|(%-?%d+)|(%a+)')
+                end
+                if modex and role ~= 'TKR' then
+                    local d, n = math.rad((tonumber(brg) or 0) - rad), tonumber(nm) or 0
+                    jets[#jets + 1] = { modex = modex, nm = n, along = n * math.cos(d), cross = n * math.sin(d),
+                        alt = tonumber(alt) or 0, gs = tonumber(gs) or 0, hdg = tonumber(ahdg) }
+                end
+            end
+            local pc = (carrier.q and carrier.q.pattern) or ''
+            if pc == '' and not carrier.olympusActive then pc = slurp(PATTERN_FILE_V13) end
+            local c9, s9 = math.cos(math.rad(9)), math.sin(math.rad(9))
+            for line in pc:gmatch('[^\r\n]+') do
+                local modex, alt, gs, ahead, stbd =
+                    line:match('([^|]+)|(%-?%d+)|(%-?%d+)|[^|]+|(%-?[%d%.]+)|(%-?[%d%.]+)')
+                ahead, stbd = tonumber(ahead), tonumber(stbd)
+                if modex and ahead and (ahead * ahead + stbd * stbd) <= (8 * 1852) ^ 2 then
+                    local al, cr = -(ahead * c9 - stbd * s9) / 1852, -(ahead * s9 + stbd * c9) / 1852
+                    jets[#jets + 1] = { modex = modex, nm = math.sqrt(al * al + cr * cr), along = al, cross = cr,
+                        alt = tonumber(alt) or 0, gs = tonumber(gs) or 0, near = true }
+                end
+            end
+        end
+        -- who is where.  In the corridor = within 7 nm of the radial, astern.
+        local hold, appr, elsewhere = {}, {}, 0
+        for _, j in base.ipairs(jets) do
+            j.inCor = (math.abs(j.cross) <= 7) and (j.along >= -0.3)
+            if j.near and not j.inCor then
+                -- ahead of the ship or wide in the pattern: TOWER's business
+            elseif j.alt >= 5500 then hold[#hold + 1] = j
+            elseif j.inCor then appr[#appr + 1] = j
+            else elsewhere = elsewhere + 1 end
+        end
+        table.sort(hold, function(a, b)
+            local la, lb = math.floor(a.alt / 1000 + 0.5), math.floor(b.alt / 1000 + 0.5)
+            if la ~= lb then return la < lb end
+            return a.modex < b.modex
+        end)
+        table.sort(appr, function(a, b) return a.nm < b.nm end)
+        if carrier.recoveryCase == 'III' then
+            local mxs = {}
+            for _, j in base.ipairs(appr) do mxs[#mxs + 1] = { j.modex, j.nm } end
+            base.pcall(carrier.apchAssign, mxs)
+        end
+
+        -- the two pictures
+        local placedP, placedS = {}, {}
+        local function free(placed, lx, ly, lo, hi)
+            for _ = 1, 6 do
+                local hit = false
+                for _, q in base.ipairs(placed) do
+                    if math.abs(q[1] - lx) < 40 and math.abs(q[2] - ly) < 12 then hit = true break end
+                end
+                if not hit then break end
+                ly = ly - 12
+                if ly < lo then ly = hi end
+            end
+            placed[#placed + 1] = { lx, ly }
+            return ly
+        end
+        local k = 0
+        local function plot(j)
+            if k >= 16 or not j.inCor then return end
+            k = k + 1
+            local x = OX + XS - math.min(j.along, 45.4) * PXNM
+            local yp = OY + YR - j.cross * PXNM
+            setBounds('skDot' .. k, math.floor(x + 0.5) - 2, math.floor(yp + 0.5) - 2, 5, 5)
+            if j.hdg then
+                local d = math.rad(j.hdg - fb)
+                local vx, vy = math.cos(d), math.sin(d)
+                setBounds('skVa' .. k, math.floor(x + vx * 7 + 0.5) - 1, math.floor(yp + vy * 7 + 0.5) - 1, 3, 3)
+                setBounds('skVb' .. k, math.floor(x + vx * 12 + 0.5) - 1, math.floor(yp + vy * 12 + 0.5) - 1, 3, 3)
+            else
+                setBounds('skVa' .. k, -300, -300, 3, 3)
+                setBounds('skVb' .. k, -300, -300, 3, 3)
+            end
+            local lx = math.min(math.floor(x) + 5, OX + 512 - 42)
+            setText('skLbl' .. k, j.modex:sub(1, 5))
+            setBounds('skLbl' .. k, lx, free(placedP, lx, math.floor(yp) - 14, OY + 3, OY + 110), 44, 13)
+            local ys = OY + Y0 - math.max(0, math.min(j.alt, 15000)) / 1000 * PXK
+            setBounds('svDot' .. k, math.floor(x + 0.5) - 2, math.floor(ys + 0.5) - 2, 5, 5)
+            setText('svLbl' .. k, j.modex:sub(1, 5))
+            setBounds('svLbl' .. k, lx, free(placedS, lx, math.floor(ys) - 13, OY + 136, OY + 356), 44, 13)
+        end
+        for _, j in base.ipairs(appr) do plot(j) end
+        for _, j in base.ipairs(hold) do plot(j) end
+        for i = k + 1, 16 do
+            for _, n in base.ipairs({ 'skDot', 'svDot' }) do setBounds(n .. i, -300, -300, 5, 5) end
+            for _, n in base.ipairs({ 'skVa', 'skVb' }) do setBounds(n .. i, -300, -300, 3, 3) end
+            for _, n in base.ipairs({ 'skLbl', 'svLbl' }) do setText(n .. i, ''); setBounds(n .. i, -300, -300, 44, 13) end
+        end
+
+        -- ON APPROACH
+        for i = 1, 4 do
+            local j = appr[i]
+            if j then
+                local where = 'DESCENDING'
+                if j.nm <= 3.2 then where = 'FINAL'
+                elseif j.alt <= 1500 then where = (j.nm <= 10) and 'INSIDE 10 NM' or 'LEVEL 1,200 FT'
+                elseif j.alt >= 4800 and j.alt <= 5200 then where = 'PLATFORM' end
+                setText('skaC' .. i .. '_1', ' ' .. j.modex:sub(1, 8))
+                setText('skaC' .. i .. '_2', string.format('%4.1f', j.nm))
+                setText('skaC' .. i .. '_3', string.format('%5d', math.floor(j.alt / 10 + 0.5) * 10))
+                setText('skaC' .. i .. '_4', string.format('%4d', j.gs))
+                local ap = carrier.apchWord(carrier.apchOf(j.modex))
+                setText('skaC' .. i .. '_5', ap and (ap .. '  ·  ' .. where) or where)
+            else
+                for ccol = 1, 5 do setText('skaC' .. i .. '_' .. ccol, '') end
+            end
+        end
+        setText('skaHdr', string.format('ON APPROACH  ·  %d pushed, nearest first', #appr))
+
+        -- HOLDING
+        local M, FL = carrier.marshalEAT or {}, carrier.flightLead or {}
+        for i = 1, 14 do
+            local j = hold[i]
+            if j then
+                local lvl = math.floor(j.alt / 1000 + 0.5)
+                local leg = 'ARRIVING'
+                if j.inCor and j.along <= 46 then
+                    leg = '--'
+                    if j.hdg then
+                        local di, dout = math.abs(angDelta(j.hdg, fb)), math.abs(angDelta(j.hdg, rad))
+                        leg = (di < 40) and 'INBOUND' or ((dout < 40) and 'OUTBOUND' or 'TURNING')
+                    end
+                end
+                local e = M[j.modex] or (FL[j.modex] and M[FL[j.modex]]) or nil
+                setText('skhC' .. i .. '_1', ' ' .. j.modex:sub(1, 8))
+                setText('skhC' .. i .. '_2', string.format('%4.1f', j.alt / 1000))
+                setText('skhC' .. i .. '_3', string.format('%4.1f', j.nm))
+                setText('skhC' .. i .. '_4', leg)
+                setText('skhC' .. i .. '_5', string.format('%2d', lvl + 15))
+                setText('skhC' .. i .. '_6', e and clockFromSecs(e) or '--:--')
+            else
+                for ccol = 1, 6 do setText('skhC' .. i .. '_' .. ccol, '') end
+            end
+        end
+        setText('skhHdr', string.format('HOLDING  ·  %d, bottom of the stack first', #hold))
+        setText('skFoot', (#hold > 14 and string.format('%d more holding than fit  ·  ', #hold - 14) or '')
+            .. ((elsewhere > 0) and string.format('%d low outside the approach corridor', elsewhere)
+                or 'FIX = angels + 15 on the marshal radial'))
+    end
+
+    -- CASE I holding circle: 5 nm across, left-hand, tangent to the BRC with
+    -- point 1 overhead the ship.  beta69: the radius was 5 nm, so jets flying
+    -- the real pattern drew a circle half the size of the one on the scope.
+    local PR = 2.5                     -- holding-circle radius (nm)
+    carrier.STK_DY = 508               -- beta70: the stack radar sits this far down the MARSHALL tab
+    local FB_OFF = math.rad(9)         -- final bearing is 9 deg left of the bow
     local function readStackState()
         -- CASE II & III both use the instrument marshal-holding overhead.
         if carrier.recoveryCase == 'III' or carrier.recoveryCase == 'II' then
+            carrier.stkState = nil
             return readMarshalOverhead()
         end
         -- restore CASE I column captions / table headers (CASE III renamed them)
@@ -1847,21 +2310,35 @@ return 'ERR|' .. tostring(resE)
             -- TOWER shows only the CASE I recovery stack: angels 2–6 (the
             -- marshal stack STOPS at 6 — angels 7 is the tanker's).  Higher
             -- traffic shows on the MARSHALL radar instead.
+            -- beta69: and only what is within 10 nm.  The feed reaches 25 nm for
+            -- the CASE III picture; a jet 20 nm astern at angels 6 is in marshal,
+            -- not in this stack.
+            jx, jy = tonumber(jx), tonumber(jy)
+            if modex and jx and (jx * jx + jy * jy) > 100 then modex = nil end
             if modex and (tonumber(alt) or 0) <= 6400 then
+                -- the feed's jx/jy are in the final-bearing frame; the holding
+                -- circle is flown against the ship's heading, so turn them 9 deg
+                if jx then
+                    jx, jy = jx * math.cos(FB_OFF) - jy * math.sin(FB_OFF),
+                             jy * math.cos(FB_OFF) + jx * math.sin(FB_OFF)
+                end
                 local r = { modex = modex, alt = tonumber(alt) or 0,
                             ias = tonumber(ias) or 0, inT = tonumber(inT) or 0,
                             pt = pt, state = state,
-                            jx = tonumber(jx), jy = tonumber(jy) }
+                            jx = jx, jy = jy }
+                -- beta70: under the stack (1,600 ft) a jet has left it, whatever
+                -- the feed calls it: it is TOWER's (pattern scope), not a row in
+                -- the holding table.  A jet given its Charlie stays in that table.
+                if r.alt <= 1600 and state ~= 'CHARLIE' then state = 'COMMENCING'; r.state = state end
                 if state == 'CHARLIE' then        table.insert(charlie,  r)
                 elseif state == 'COMMENCING' then table.insert(commence, r)
                 else                              table.insert(hold,     r) end
             end
         end
 
-        setText('lblTwrOhHdr', 'MARSHAL STACK  ·  CASE I overhead  ·  5 nm')
+        setText('lblTwrOhHdr', 'STACK  ·  CASE I  ·  5 nm circle')
         -- CASE I altitude ladder: angels 2..6 in 500 ft rungs (stack stops at
         -- 6; CASE III rewrites these to 5..13k)
-        setText('lblTwrSvHdr', 'ANGELS  ·  2 -> 6 k ft')
         local A26 = { '6k', '5.5', '5k', '4.5', '4k', '3.5', '3k', '2.5', '2k' }
         for i = 1, 9 do setText('tcSvA' .. i, A26[i]) end
 
@@ -1949,6 +2426,11 @@ return 'ERR|' .. tostring(resE)
         for _, r in base.ipairs(hold)     do table.insert(allAir, r) end
         for _, r in base.ipairs(charlie)  do table.insert(allAir, r) end
         for _, r in base.ipairs(commence) do table.insert(allAir, r) end
+        -- for the TOWER pattern scope: who is holding and who has been cleared down
+        carrier.stkState = {}
+        for _, r in base.ipairs(hold)     do carrier.stkState[r.modex] = 'HOLD' end
+        for _, r in base.ipairs(charlie)  do carrier.stkState[r.modex] = 'CHARLIE' end
+        for _, r in base.ipairs(commence) do carrier.stkState[r.modex] = 'COMMENCING' end
 
         -- Side-view angels ladder: 6k → y=56, 2k → y=290 (4000 ft / 234 px).
         for i = 1, 10 do
@@ -1966,10 +2448,12 @@ return 'ERR|' .. tostring(resE)
             end
         end
 
-        -- Overhead circle: plot each jet by deck-frame jx/jy.  Centre (143,173),
-        -- 116 px = 5 nm; boat on the right edge.  px = CX + scale*(jx+PR),
-        -- py = CY - scale*jy.  Datablocks decluttered downward.
-        local CX, CY, SCALE = 143, 173, 116 / PR
+        -- Overhead circle: plot each jet by its position off the ship (jx nm to
+        -- starboard, jy nm ahead of the bow).  Ring centre (143,173), 116 px =
+        -- 2.5 nm; ship on the ring at the right.  px = CX + scale*(jx+PR),
+        -- py = CY - scale*jy.  A jet outside the picture is pinned to its edge
+        -- and its datablock carries the range.  Datablocks decluttered downward.
+        local CX, CY, SCALE = 143, 173 + carrier.STK_DY, 116 / PR
         local tplaced = {}
         local function tfreeY(lx, ly)
             for _ = 1, 6 do
@@ -1984,13 +2468,19 @@ return 'ERR|' .. tostring(resE)
         end
         carrier.twrPrev = carrier.twrPrev or {}
         local twrSeen = {}
+        -- beta70: the stack radar shows the stack: nothing under 1,600 ft (those
+        -- are on TOWER's pattern scope)
+        local inStack = {}
+        for _, r in base.ipairs(allAir) do if r.alt > 1600 then inStack[#inStack + 1] = r end end
         for i = 1, 12 do
-            local r = allAir[i]
+            local r = inStack[i]
             if r and r.jx then
-                local px = math.floor(CX + SCALE * (r.jx + PR))
-                local py = math.floor(CY - SCALE * (r.jy or 0))
-                if px < 18  then px = 18  elseif px > 268 then px = 268 end
-                if py < 48  then py = 48  elseif py > 298 then py = 298 end
+                local px = math.floor(CX + SCALE * (r.jx + PR) + 0.5)
+                local py = math.floor(CY - SCALE * (r.jy or 0) + 0.5)
+                local off = false
+                if px < 18  then px, off = 18,  true elseif px > 268 then px, off = 268, true end
+                if py < 48 + carrier.STK_DY then py, off = 48 + carrier.STK_DY, true
+                elseif py > 298 + carrier.STK_DY then py, off = 298 + carrier.STK_DY, true end
                 setBounds('tcDot' .. i, px - 2, py - 2, 5, 5)
                 -- bearing leader from movement delta (stack feed has no heading)
                 twrSeen[r.modex] = true
@@ -2008,12 +2498,24 @@ return 'ERR|' .. tostring(resE)
                     setBounds('tvec' .. i .. 'b', -300, -300, 3, 3)
                 end
                 carrier.twrPrev[r.modex] = { x = px, y = py }
-                local lx = px + 6
-                local ly = tfreeY(lx, py - 6)
-                table.insert(tplaced, { x = lx, y = ly })
                 local altk = math.floor((r.alt or 0) / 1000 + 0.5)
-                setText('tcLbl' .. i, string.format('%s %dk', r.modex:sub(1, 6), altk))
-                setBounds('tcLbl' .. i, lx, ly, 64, 13)
+                local text
+                if off then
+                    text = string.format('%s %dk %dnm', r.modex:sub(1, 4), altk,
+                        math.floor(math.sqrt(r.jx * r.jx + (r.jy or 0) * (r.jy or 0)) + 0.5))
+                else
+                    text = string.format('%s %dk', r.modex:sub(1, 6), altk)
+                end
+                -- beta70: the datablock stays inside the scope (the marshal table
+                -- is right beside it): near the right edge it goes left of the blip
+                local lx = px + 6
+                if lx + #text * 7 > 270 then lx = px - 8 - #text * 7 end
+                local ly = tfreeY(lx, py - 6)
+                if ly > 296 + carrier.STK_DY then ly = 296 + carrier.STK_DY end
+                if ly < 47 + carrier.STK_DY then ly = 47 + carrier.STK_DY end
+                table.insert(tplaced, { x = lx, y = ly })
+                setText('tcLbl' .. i, text)
+                setBounds('tcLbl' .. i, lx, ly, 96, 13)
             else
                 setBounds('tcDot' .. i, -300, -300, 5, 5)
                 setText('tcLbl' .. i, '')
@@ -2040,8 +2542,8 @@ return 'ERR|' .. tostring(resE)
             local r = lvl[i]
             if r then
                 local x = math.floor(14 + r.rng / 4 * 500)
-                local y = math.floor(686 + (1600 - r.alt) * 98 / 1100)
-                if y < 688 then y = 688 elseif y > 782 then y = 782 end
+                local y = math.floor(786 + (1600 - r.alt) * 98 / 1100)       -- beta70: strip moved down 100
+                if y < 788 then y = 788 elseif y > 882 then y = 882 end
                 if x < 18 then x = 18 elseif x > 508 then x = 508 end
                 setBounds('lvlDot' .. i, x - 2, y - 2, 5, 5)
                 setText('lvlLbl' .. i, string.format('%s %d',
@@ -2058,6 +2560,46 @@ return 'ERR|' .. tostring(resE)
         end
     end
 
+    -- ─── CASE III: APPROACH ALPHA / BRAVO ─────────────────────────────────
+    -- 224's way: the first jet to push goes to Approach Alpha for its talk-down,
+    -- the next to Approach Bravo, and so on, alternating in push order.  A jet
+    -- keeps its controller until it has been off the picture 3 minutes (landed
+    -- or gone), so a bolter comes round on the same one.  Clicking a jet's label
+    -- or row on the LSO tab swaps it.
+    -- Each reader (marshal push, STACK, LSO final) hands in the jets it sees
+    -- pushed with their range; apchCommit, after all of them each poll, gives
+    -- the new ones their controller nearest first (= the order they pushed).
+    carrier.apch, carrier.apchPend = {}, {}
+    carrier.apchAssign = function(list, touchOnly)          -- list of { modex, nm }
+        local A, P, now = carrier.apch, carrier.apchPend, DCS.getRealTime() or 0
+        for _, j in base.ipairs(list) do
+            local mx, nm = j[1], j[2] or 99
+            if A[mx] then A[mx].t = now
+            elseif not touchOnly and (not P[mx] or nm < P[mx]) then P[mx] = nm end
+        end
+    end
+    carrier.apchCommit = function()
+        local A, now, new = carrier.apch, DCS.getRealTime() or 0, {}
+        for mx, nm in base.pairs(carrier.apchPend) do if not A[mx] then new[#new + 1] = { mx, nm } end end
+        carrier.apchPend = {}
+        table.sort(new, function(a, b) if a[2] ~= b[2] then return a[2] < b[2] end return a[1] < b[1] end)
+        for _, j in base.ipairs(new) do
+            local k = (carrier.apchLast == 'A') and 'B' or 'A'
+            carrier.apchLast = k
+            A[j[1]] = { k = k, t = now }
+            logInfo(string.format('approach: %s -> %s (%.1f nm)', j[1], carrier.apchWord(k), j[2]))
+        end
+        for mx, e in base.pairs(A) do if now - (e.t or now) > 180 then A[mx] = nil end end
+    end
+    carrier.apchWord = function(k) return (k == 'A' and 'ALPHA') or (k == 'B' and 'BRAVO') or nil end
+    carrier.apchOf = function(mx) local e = mx and carrier.apch[mx]; return e and e.k or nil end
+    carrier.apchSwap = function(mx)
+        local e = mx and carrier.apch[mx]
+        if not e or carrier.recoveryCase ~= 'III' then return end
+        e.k = (e.k == 'A') and 'B' or 'A'
+        logInfo('approach: ' .. mx .. ' swapped to ' .. carrier.apchWord(e.k))
+    end
+
     -- ─── MARSHALL: scope scatter + scripted readout + stack racetrack ─────
     -- Scope centre (270,212), 60 nm = 150 px (2.5 px/nm), N up.  Marshal
     -- angels assigned by range order: closest inbound = angels 2, stacking up.
@@ -2069,15 +2611,15 @@ return 'ERR|' .. tostring(resE)
             -- prefer the 7-field form (with aircraft heading — drives the
             -- bearing leader on the scope); fall back to 6 / 5 fields
             local modex, brg, nm, alt, ias, role, ahdg =
-                line:match('([^|]+)|(%-?%d+)|(%-?[%d%.]+)|(%-?%d+)|(%-?%d+)|(%a+)|(%-?%d+)')
+                line:match('([^|]+)|(%-?[%d%.]+)|(%-?[%d%.]+)|(%-?%d+)|(%-?%d+)|(%a+)|(%-?%d+)')
             if not modex then
                 modex, brg, nm, alt, ias, role =
-                    line:match('([^|]+)|(%-?%d+)|(%-?[%d%.]+)|(%-?%d+)|(%-?%d+)|(%a+)')
+                    line:match('([^|]+)|(%-?[%d%.]+)|(%-?[%d%.]+)|(%-?%d+)|(%-?%d+)|(%a+)')
             end
             if not modex then
                 -- back-compat parse (older bridge w/o role field)
                 modex, brg, nm, alt, ias =
-                    line:match('([^|]+)|(%-?%d+)|(%-?[%d%.]+)|(%-?%d+)|(%-?%d+)')
+                    line:match('([^|]+)|(%-?[%d%.]+)|(%-?[%d%.]+)|(%-?%d+)|(%-?%d+)')
             end
             if modex then
                 table.insert(rows, {
@@ -2105,8 +2647,19 @@ return 'ERR|' .. tostring(resE)
         -- and 600 ft of each other) are ONE flight and hold ONE marshal slot,
         -- instead of each wingman eating the next 1000-ft rung.  The nearest
         -- jet of each cluster is the lead; members inherit its angels/DME/EAT.
+        -- beta72: STEADY ROWS.  Until now flights were built and given their
+        -- level in RANGE order, so every time two jets passed each other in the
+        -- hold the leads, the assigned angels and the table rows all swapped.
+        -- Now: a flight is built in side-number order (its lowest side number
+        -- leads), keeps the level it was first given for as long as any of its
+        -- jets is on the scope, and the table lists the levels bottom up.  A new
+        -- flight takes the lowest free level (nearest first when several
+        -- arrive together).
         local flights = {}
-        for _, r in ipairs(rows) do
+        local byModex = {}
+        for _, r in base.ipairs(rows) do byModex[#byModex + 1] = r end
+        table.sort(byModex, function(a, b) return a.modex < b.modex end)
+        for _, r in base.ipairs(byModex) do
             if not r.support then
                 r.px = r.nm * math.sin(math.rad(r.brg))
                 r.py = r.nm * math.cos(math.rad(r.brg))
@@ -2128,13 +2681,101 @@ return 'ERR|' .. tostring(resE)
                 end
             end
         end
-        local angIdx = 0
-        for _, f in base.ipairs(flights) do
-            angIdx = angIdx + 1
-            for _, m in base.ipairs(f) do
-                m.angels = baseAng + (angIdx - 1)
-                m.dme    = 21 + (angIdx - 1)
+        do
+            carrier.mSlot = carrier.mSlot or {}          -- modex -> { level index, last seen }
+            local SL, nowS = carrier.mSlot, (DCS.getRealTime() or 0)
+            local used, fresh = {}, {}
+            local radB = (instrMarshal and carrier.shipFB) and ((carrier.shipFB + 180) % 360) or nil
+            -- A flight that has PUSHED (below the bottom of the stack, coming down
+            -- the radial) has given its level back: it is listed above the stack,
+            -- nearest the ship first, with no level and no altitude warning.
+            local function pushedNow(f)
+                if not radB then return false end
+                local l = f[1]
+                local d = math.rad(l.brg - radB)
+                local along, cross = l.nm * math.cos(d), l.nm * math.sin(d)
+                if along < 0 or along > 23 or math.abs(cross) > 4 then return false end
+                if l.alt < baseAng * 1000 - 500 then return true end
+                local e = SL[l.modex]
+                return (e and e[6] and l.alt < baseAng * 1000 - 200) and true or false
             end
+            for _, f in base.ipairs(flights) do
+                if pushedNow(f) then
+                    f.push = true
+                else
+                    local slot
+                    for _, m in base.ipairs(f) do
+                        local e = SL[m.modex]
+                        if e and e[1] and (not slot or e[1] < slot) then slot = e[1] end
+                    end
+                    if slot and used[slot] then slot = nil end      -- two flights merged or split: one keeps it
+                    if slot then used[slot] = true; f.slot = slot else fresh[#fresh + 1] = f end
+                end
+            end
+            -- A flight that is ESTABLISHED in the marshal holding (within 4 nm of
+            -- the radial, level on a whole thousand, no nearer than 2 nm inside
+            -- that level's fix) has that level already: from the game's own
+            -- marshal, or from a controller before this panel was opened.  The
+            -- panel takes it over when it is free (a new flight at once, a flight
+            -- it had put elsewhere after 20 s there) rather than listing an
+            -- assignment nobody is flying.
+            local function established(f)
+                if not radB then return nil end
+                local l = f[1]
+                local d = math.rad(l.brg - radB)
+                local along, cross = l.nm * math.cos(d), l.nm * math.sin(d)
+                local lvl = math.floor(l.alt / 1000 + 0.5)
+                local slot = lvl - baseAng + 1
+                if slot < 1 or slot > 9 or math.abs(l.alt - lvl * 1000) > 200 then return nil end
+                if math.abs(cross) > 4 or along < lvl + 13 or along > 50 then return nil end
+                return slot
+            end
+            for _, f in base.ipairs(flights) do
+                local want = f.slot and established(f)
+                local e = SL[f[1].modex]
+                if want and want ~= f.slot and not used[want] then
+                    if e and e[4] == want and nowS - (e[5] or nowS) >= 20 then
+                        used[f.slot] = nil; used[want] = true; f.slot = want
+                    else
+                        f.est = want
+                    end
+                end
+            end
+            table.sort(fresh, function(a, b)
+                if a[1].nm ~= b[1].nm then return a[1].nm < b[1].nm end
+                return a[1].modex < b[1].modex
+            end)
+            for _, f in base.ipairs(fresh) do        -- first the ones already holding somewhere
+                local want = established(f)
+                if want and not used[want] then used[want] = true; f.slot = want end
+            end
+            for _, f in base.ipairs(fresh) do
+                if not f.slot then
+                    local slot = 1
+                    while used[slot] do slot = slot + 1 end
+                    used[slot] = true; f.slot = slot
+                end
+            end
+            for _, f in base.ipairs(flights) do
+                for _, m in base.ipairs(f) do
+                    local born = (SL[m.modex] and SL[m.modex][3]) or nowS
+                    local old = SL[m.modex]
+                    SL[m.modex] = { f.slot, nowS, born, f.est,
+                                    f.est and ((old and old[4] == f.est and old[5]) or nowS) or nil, f.push }
+                    if not f.born or born < f.born then f.born = born end
+                    m.angels = f.slot and (baseAng + (f.slot - 1)) or nil
+                    m.dme    = f.slot and (21 + (f.slot - 1)) or nil
+                end
+            end
+            -- a jet that drops off the feed for a moment keeps its level for 45 s
+            for mx, e in base.pairs(SL) do if nowS - e[2] > 45 then SL[mx] = nil end end
+            table.sort(flights, function(a, b)
+                local ap, bp = a.push and true or false, b.push and true or false
+                if ap ~= bp then return ap end
+                if not ap then return a.slot < b.slot end
+                if a[1].nm ~= b[1].nm then return a[1].nm < b[1].nm end
+                return a[1].modex < b[1].modex
+            end)
         end
 
         -- Publish member→lead map (wingman EAT lookups on the TOWER tab) and
@@ -2175,28 +2816,77 @@ return 'ERR|' .. tostring(resE)
             end
         end
 
+        -- CASE III: each jet that has pushed gets Approach Alpha or Bravo
+        if carrier.recoveryCase == 'III' then
+            local pushed = {}
+            for _, f in base.ipairs(flights) do                 -- pushed flights come first, nearest first
+                if f.push then
+                    local mem = {}
+                    for _, m in base.ipairs(f) do mem[#mem + 1] = m end
+                    table.sort(mem, function(a, b) return a.nm < b.nm end)
+                    for _, m in base.ipairs(mem) do pushed[#pushed + 1] = { m.modex, m.nm } end
+                end
+            end
+            base.pcall(carrier.apchAssign, pushed)
+        end
+
         -- Display rows: one line per FLIGHT ("203 +1" = lead + wingman count).
         local disp = {}
         for _, f in base.ipairs(flights) do
             local lead = f[1]
             local mx = (#f > 1) and (lead.modex:sub(1, 5) .. '+' .. (#f - 1)) or lead.modex
+            local ap = ''
+            for _, m in base.ipairs(f) do
+                local k = carrier.apchOf(m.modex)
+                if k and not ap:find(k, 1, true) then ap = ap .. k end
+            end
             disp[#disp + 1] = { modex = mx, alt = lead.alt, nm = lead.nm, brg = lead.brg,
                                 angels = lead.angels, dme = lead.dme, eat = lead.eat,
-                                support = false, count = #f }
+                                support = false, count = #f, born = f.born, push = f.push, apch = ap }
         end
 
-        -- Scope scatter (N up).  60 nm = 148 px.  LotATC-style: a blip DOT at
-        -- the true position, plus a compact datablock (modex + altitude in
-        -- thousands; trailing 'T' for tankers).  Datablocks declutter — if one
-        -- would overlap an already-placed label, it's nudged down — so a
-        -- group of jets reads as a tidy stack of blocks, not a pile of text.
+        -- Scope scatter (N up).  60 nm = 148 px.  A blip DOT at the true
+        -- position and the flight lead's side number beside it, nothing else:
+        -- the rest (range, altitude, speed, flight, marshal slot, EAT, push)
+        -- is in the hover box on the number or the dot.  Numbers declutter —
+        -- if one would overlap an already-placed one, it's nudged down.
         local cx, cy, pxPerNm = 270, 206, 148/60
         local placed = {}
+        local flightOf = {}
+        for _, f in base.ipairs(flights) do for _, m in base.ipairs(f) do flightOf[m.modex] = f end end
+        local function blipTip(r)
+            local f = flightOf[r.modex]
+            local L = {}
+            if r.support then
+                L[1] = r.modex .. '  ·  TANKER'
+            elseif f and #f > 1 then
+                local mx = {}
+                for _, m in base.ipairs(f) do mx[#mx + 1] = m.modex end
+                L[1] = string.format('%s  ·  flight of %d: %s', r.modex, #f, table.concat(mx, ' '))
+            else
+                L[1] = r.modex
+            end
+            L[#L + 1] = string.format('BRG %03d  ·  %.1f nm  ·  %d ft', mag(r.brg) % 360, r.nm, r.alt or 0)
+            L[#L + 1] = (r.ias and r.ias > 0 and (r.ias .. ' kt') or '-- kt') ..
+                        (r.hdg and string.format('  ·  HDG %03d', mag(r.hdg) % 360) or '')
+            if f and f.push then
+                local k = carrier.apchWord(carrier.apchOf(r.modex))
+                L[#L + 1] = 'PUSHED' .. (k and ('  ·  Approach ' .. k) or '')
+            elseif r.angels then
+                local s = 'Marshal: angels ' .. r.angels
+                if instrMarshal and r.dme then s = s .. ' / ' .. r.dme .. ' DME' end
+                if r.eat then s = s .. '  ·  EAT ' .. clockFromSecs(r.eat) end
+                L[#L + 1] = s
+                local off = (r.alt or 0) - r.angels * 1000
+                if math.abs(off) > 100 then L[#L + 1] = string.format('off altitude: %+d ft', off) end
+            end
+            return table.concat(L, '\n')
+        end
         local function freeY(lx, ly)
             for _ = 1, 8 do
                 local hit = false
                 for _, p in base.ipairs(placed) do
-                    if math.abs(p.x - lx) < 60 and math.abs(p.y - ly) < 13 then hit = true break end
+                    if math.abs(p.x - lx) < 44 and math.abs(p.y - ly) < 13 then hit = true break end
                 end
                 if not hit then break end
                 ly = ly + 13
@@ -2216,6 +2906,8 @@ return 'ERR|' .. tostring(resE)
                 local dxp = math.floor(cx + nmC * pxPerNm * math.sin(brgR))
                 local dyp = math.floor(cy - nmC * pxPerNm * math.cos(brgR))
                 setBounds('cczDot' .. i, dxp - 2, dyp - 2, 5, 5)
+                local tip = blipTip(r)
+                setTip('cczDot' .. i, tip)
                 -- bearing leader: 2 dots off the blip along the jet's track
                 if r.hdg then
                     local hr = math.rad(r.hdg)
@@ -2233,25 +2925,52 @@ return 'ERR|' .. tostring(resE)
                     local lx = dxp + 6
                     local ly = freeY(lx, dyp - 6)
                     table.insert(placed, { x = lx, y = ly })
-                    local altk = math.floor((r.alt or 0) / 1000 + 0.5)
-                    local n = 0
-                    for _, f in base.ipairs(flights) do
-                        if f[1] == r then n = #f break end
-                    end
-                    local tag = (n > 1) and ('+' .. (n - 1)) or ''
-                    setText('rowCcz' .. labIdx, string.format('%s%s %dk%s',
-                        r.modex:sub(1, 6), tag, altk, r.support and ' T' or ''))
-                    setBounds('rowCcz' .. labIdx, lx, ly, 66, 13)
+                    setText('rowCcz' .. labIdx, r.modex:sub(1, 6))
+                    setTip('rowCcz' .. labIdx, tip)
+                    setBounds('rowCcz' .. labIdx, lx, ly, 44, 13)
                 end
             else
                 setBounds('cczDot' .. i, -300, -300, 5, 5)
+                setTip('cczDot' .. i, '')
                 setBounds('mvec' .. i .. 'a', -300, -300, 3, 3)
                 setBounds('mvec' .. i .. 'b', -300, -300, 3, 3)
             end
         end
         for i = labIdx + 1, 12 do
             setText('rowCcz' .. i, '')
-            setBounds('rowCcz' .. i, -300, -300, 66, 13)
+            setTip('rowCcz' .. i, '')
+            setBounds('rowCcz' .. i, -300, -300, 44, 13)
+        end
+
+        -- beta69: jets INSIDE 8 nm (the overhead stack and the pattern).  The
+        -- marshal list above starts at 8 nm so these never take a marshal slot,
+        -- but the scope left them out too and the stack looked empty.  They
+        -- come from the pattern feed (metres ahead / to starboard of the ship);
+        -- at this scale 8 nm is 20 px, so they get dots and ONE count label.
+        local nearN = 0
+        if carrier.shipHdg then
+            local pc = (carrier.q and carrier.q.pattern) or ''
+            if pc == '' and not carrier.olympusActive then pc = slurp(PATTERN_FILE_V13) end
+            local hr = math.rad(carrier.shipHdg)
+            for line in pc:gmatch('[^\r\n]+') do
+                local ahead, stbd = line:match('[^|]+|%-?%d+|%-?%d+|[^|]+|(%-?[%d%.]+)|(%-?[%d%.]+)')
+                ahead, stbd = tonumber(ahead), tonumber(stbd)
+                if ahead and (ahead * ahead + stbd * stbd) <= (8 * 1852) ^ 2 and nearN < 16 then
+                    nearN = nearN + 1
+                    local n = (ahead * math.cos(hr) - stbd * math.sin(hr)) / 1852
+                    local e = (ahead * math.sin(hr) + stbd * math.cos(hr)) / 1852
+                    setBounds('cczNear' .. nearN, math.floor(cx + e * pxPerNm + 0.5) - 1,
+                                                  math.floor(cy - n * pxPerNm + 0.5) - 1, 3, 3)
+                end
+            end
+        end
+        for i = nearN + 1, 16 do setBounds('cczNear' .. i, -300, -300, 3, 3) end
+        if nearN > 0 then
+            setText('lblCczNear', nearN .. ' inside 8 nm')
+            setBounds('lblCczNear', cx - 44, cy + 24, 96, 13)
+        else
+            setText('lblCczNear', '')
+            setBounds('lblCczNear', -300, -300, 96, 13)
         end
 
         -- BRC heading vector — dots from scope centre outward along the ship's
@@ -2266,10 +2985,10 @@ return 'ERR|' .. tostring(resE)
                 setBounds('hdgDot' .. i,
                     math.floor(cx + rr * sx - 2), math.floor(cy + rr * sy - 2), 4, 4)
             end
-            local tr = 12 + 7 * 9
+            -- the BRC readout sits in the scope's top-left corner, clear of the
+            -- traffic round the ship (it used to ride the tip of the vector)
             setText('lblBrcTip', 'BRC ' .. string.format('%03d', mag(hdg)))
-            setBounds('lblBrcTip',
-                math.floor(cx + tr * sx - 14), math.floor(cy + tr * sy - 7), 60, 14)
+            setBounds('lblBrcTip', 24, 60, 90, 18)
         else
             for i = 1, 7 do setBounds('hdgDot' .. i, -300, -300, 4, 4) end
             setText('lblBrcTip', '')
@@ -2315,9 +3034,11 @@ return 'ERR|' .. tostring(resE)
             lineIdx = lineIdx + 1
             if lineIdx <= 5 then setText('rowMarCall' .. lineIdx, txt) end
         end
+        -- the call is for the flight that checked in last (beta72; it was the
+        -- nearest one, which changed with every lap of the hold)
         local r1 = nil
-        for _, r in ipairs(tblRows) do
-            if not r.support then r1 = r break end
+        for _, r in base.ipairs(tblRows) do
+            if not r.support and not r.push and (not r1 or (r.born or 0) > (r1.born or 0)) then r1 = r end
         end
         if instrMarshal then
             -- CASE II & III share the INSTRUMENT marshal readback (radial/DME/
@@ -2409,6 +3130,9 @@ return 'ERR|' .. tostring(resE)
                     -- tanker/AWACS: altitude only, no marshal slot
                     setText('mCell'..i..'_5', 'TKR')
                     setText('mCell'..i..'_6', ' --')
+                elseif r.push then
+                    setText('mCell'..i..'_5', '--')
+                    setText('mCell'..i..'_6', (r.apch and r.apch ~= '') and ('PUSH ' .. r.apch) or ' PUSH')
                 else
                     setText('mCell'..i..'_5', string.format('%2d', r.angels or 0))
                     if instrMarshal then
@@ -2465,33 +3189,12 @@ return 'ERR|' .. tostring(resE)
     -- right→left), rounded 180 on the left.
     -- ─── Groove timer ────────────────────────────────────────────────────
     -- Nominal CASE I groove is ~15-18 s (see the pattern diagram's "17s").
-    local function grooveGrade(s)
-        if s < 13 then return 'fast'
-        elseif s <= 18 then return 'on time'
-        else return 'slow' end
-    end
+    -- beta69: the bands are the grading rule set's (squadron 15-22 s; Hornet
+    -- School NESA under 12, (LIG) over 22, _LIG_ over 25)
+    -- beta71: the read-out is the grader's own clock (carrier.grooveShow in
+    -- the auto-paddles block), so it shows the number the grade gets.
     local function updateGrooveTimer()
-        if not carrier.window then return end
-        local now = DCS.getRealTime() or 0
-        local liveM, liveT
-        if carrier.grooveStart then
-            for m, t in base.pairs(carrier.grooveStart) do
-                local e = now - t
-                if (not liveT) or e > liveT then liveM, liveT = m, e end
-            end
-        end
-        if liveM then
-            setText('lblGrooveTimer', string.format('%d s', math.floor(liveT)))
-            setText('lblGrooveLast',  'IN GROOVE:  ' .. liveM:sub(1, 8))
-        elseif carrier.lastGroove then
-            local g = carrier.lastGroove
-            setText('lblGrooveTimer', string.format('%d s', math.floor(g.secs + 0.5)))
-            setText('lblGrooveLast',
-                string.format('LAST PASS:  %s   (%s)', g.modex:sub(1, 8), grooveGrade(g.secs)))
-        else
-            setText('lblGrooveTimer', '-- s')
-            setText('lblGrooveLast',  '(waiting for a pass)')
-        end
+        if carrier.window and carrier.grooveShow then carrier.grooveShow() end
     end
 
     -- Pixel position each classified point SNAPS to on the rounded racetrack
@@ -2528,9 +3231,9 @@ return 'ERR|' .. tostring(resE)
                                                   y + math.floor(e.vy * 12 + 0.5) - 1, 3, 3)
                 end
                 -- label only changes at 1 Hz — setText only when it actually does
-                local lb = string.format('%s %dk', e.modex:sub(1, 7), e.altk or 0)
+                local lb = string.format('%s %d', e.modex:sub(1, 7), e.alt or 0)        -- exact feet
                 if lb ~= e.lb then setText('acftPat' .. s, lb); e.lb = lb end
-                setBounds('acftPat' .. s, x + 7, y - 6, 64, 13)
+                setBounds('acftPat' .. s, x + 7, y - 6, 84, 13)
                 e.parked = false
             elseif e and not e.parked then
                 -- park ONCE (don't churn setBounds/setText every idle frame); the
@@ -2548,77 +3251,345 @@ return 'ERR|' .. tostring(resE)
         end
     end
 
-    -- ═══ AUTO-PADDLES — native LSO pass grading (beta59) ═════════════════
-    -- Emulates Tactical Paddles-style grading from our own pattern feed:
-    -- ANGULAR deviations off the 3.5° glideslope + the angled-deck centreline
-    -- (like the ball — no per-ship calibration), scored per zone X/IM/IC/AR,
-    -- LSO shorthand, wire estimate, grade.  Logic mirror-validated in Python.
-    local LSO_TDP_A, LSO_TDP_S = -85, -10        -- touchdown pt, deck metres
-    local LSO_S9, LSO_C9 = math.sin(math.rad(9)), math.cos(math.rad(9))
-    local LSO_DECK_FT = 65
-    local LSO_ZONES = { {'X',1500,900}, {'IM',900,500}, {'IC',500,200}, {'AR',200,40} }
-
-    local function lsoGradeCore(zacc, endState)
-        local sh, worst, cut = {}, 0, false
-        for _, zz in base.ipairs(LSO_ZONES) do
-            local acc = zacc[zz[1]]
-            if acc and acc.n > 0 then
-                local gs, lu = acc.gs / acc.n, acc.lu / acc.n
-                local tok = ''
-                for _, c in base.ipairs({ { gs, 0.35, 0.8, 'H', 'LO' },
-                                          { lu, 1.5, 3.5, 'LUR', 'LUL' } }) do
-                    local v = c[1]
-                    if math.abs(v) >= c[2] then
-                        local sym = (v > 0) and c[4] or c[5]
-                        if math.abs(v) >= c[3] then
-                            worst = 2
-                            tok = tok .. sym .. '!'
-                            if (zz[1] == 'IC' or zz[1] == 'AR') and sym == 'LO' then cut = true end
-                        else
-                            if worst < 1 then worst = 1 end
-                            tok = tok .. '(' .. sym .. ')'
-                        end
-                    end
-                end
-                if tok ~= '' then sh[#sh + 1] = tok .. zz[1] end
+    -- ═══ AUTO-PADDLES — LSO pass grading (beta69: Marvin's LSO-bot rules) ════
+    -- Rules and limits follow the squadron notebook note carrier/lso-bot-grading
+    -- (Marvin, 2026-12-14): positions by distance from the aim point, three
+    -- deviation sizes, and two rule sets, squadron "default v3" and Hornet
+    -- School "hs v1".  What this panel CANNOT see from its feed: angle of attack
+    -- (no fast / slow calls) and a nose-first landing (no cut for that).
+    -- GEOMETRY (beta70).  The centreline is the game's own landing strip for
+    -- the carrier (USS_Nimitz_RunwaysAndRoutes.lua: through deck -45 / -10.49,
+    -- 9.1359 deg left of the bow, 240 m long, so its aft end, the ramp, is
+    -- 120 m behind that point).  Everything is measured for the HOOK: the wire
+    -- is decided where the hook reaches the deck, not the wheels.  Calibrated
+    -- on eight AI Hornet traps the game itself scored "WIRE# 2" (server log
+    -- and Tacview, 2026-12-14): a Hornet sits 22.03 m above the sea on deck;
+    -- its hook is taken to touch when the jet is 1.2 m above that (the height
+    -- at which all eight fall inside one 12.2 m wire spacing), which puts the
+    -- 2-wire 12.2 m short of the aim point used here, the middle of the
+    -- 3-wire's catch.  On that scale the ideal 3.5 deg pass clears the ramp by
+    -- 4.5 m (14.8 ft).  Not yet checked against a human pass.
+    local LSO = {
+        CL_A = -45.0, CL_S = -10.49,     -- a point on the landing centreline, deck metres (ahead, starboard)
+        AIM = -37.8,                     -- metres along the strip from that point where the jet is when its hook touches for a 3-wire
+        HOOK_H = 1.2,                    -- jet's height above its on-deck height when the hook touches, m
+        WIRE_M = 12.2,                   -- wire spacing, m
+        DECK_M = 22.03,                  -- Hornet reference height on deck, m above sea
+        GS_DEG = 3.5,
+        RAMP = 74,                       -- jet's distance from the aim point when its hook is over the ramp, m
+        S9 = math.sin(math.rad(9.1359)), C9 = math.cos(math.rad(9.1359)),
+        POS = { { 'X', 1389, 926 }, { 'IM', 926, 463 }, { 'IC', 463, 150 }, { 'AR', 150, 70 }, { 'IW', 70, 0 } },
+        -- slight / plain / very.  Degrees at X, IM, IC; metres at AR and IW.
+        GS = { X = { 0.35, 0.7, 1.2 }, IM = { 0.35, 0.7, 1.2 }, IC = { 0.35, 0.7, 1.2 }, AR = { 0.7, 1.4, 2.2 } },
+        LU = { X = { 1.5, 3, 5 }, IM = { 0.8, 1.6, 3 }, IC = { 0.7, 1.4, 2.5 }, AR = { 1.5, 3, 5 }, IW = { 1.5, 3, 5 } },
+        -- Hornet School points are in the note.  The squadron set's are not:
+        -- these are the usual greenie-board values.
+        POINTS = { SQN = { ['_OK_'] = 5, OK = 4, ['(OK)'] = 3, B = 2.5, ['--'] = 2, WO = 1, C = 0 },
+                   HS  = { OK = 4, ['(OK)'] = 3, B = 2.5, ['--'] = 2, WO = 1, C = 0 } },
+        NAME = { SQN = 'squadron', HS = 'Hornet School' },
+    }
+    LSO.size = function(v, lim)
+        local a = math.abs(v)
+        if a >= lim[3] then return 3 elseif a >= lim[2] then return 2 elseif a >= lim[1] then return 1 end
+        return 0
+    end
+    LSO.mark = function(sym, size)
+        if size == 3 then return '_' .. sym .. '_' elseif size == 2 then return sym end
+        return '(' .. sym .. ')'
+    end
+    -- one sample -> position, glideslope error, lineup error (+ = high / right)
+    LSO.measure = function(dtg, lu, hM)
+        for _, z in base.ipairs(LSO.POS) do
+            if dtg < z[2] and dtg >= z[3] then
+                if z[1] == 'IW' then return 'IW', nil, lu end
+                if z[1] == 'AR' then return 'AR', hM - dtg * math.tan(math.rad(LSO.GS_DEG)), lu end
+                return z[1], math.deg(math.atan2(hM, dtg)) - LSO.GS_DEG, math.deg(math.atan2(lu, dtg))
             end
         end
-        local shs = table.concat(sh, ' ')
-        if endState == 'WO' then return 'OWO', shs end
-        if endState == 'B'  then return 'B', shs end
-        if cut then return 'C', shs end
-        if worst == 2 then return 'NG', shs end
-        if worst == 1 then return 'FAIR', shs end
-        return 'OK', shs
+    end
+    -- which rule set: squadron unless the user switched (kept across restarts)
+    LSO.rules = function(set)
+        if set then
+            carrier.lsoRules = set
+            base.pcall(function()
+                local dir = lfs.writedir() .. 'CarrierGUI\\'
+                if not lfs.attributes(dir) then lfs.mkdir(dir) end
+                local f = io.open(dir .. 'lso-rules.txt', 'w'); if f then f:write(set); f:close() end
+            end)
+        elseif not carrier.lsoRules then
+            carrier.lsoRules = 'SQN'
+            base.pcall(function()
+                local f = io.open(lfs.writedir() .. 'CarrierGUI\\lso-rules.txt', 'r')
+                if f then if (f:read('*l') or '') == 'HS' then carrier.lsoRules = 'HS' end f:close() end
+            end)
+        end
+        return carrier.lsoRules
+    end
+    -- groove-time call: tag and cost (0 none, 1 one grade down, 2 automatic --)
+    LSO.groove = function(secs, rules)
+        if not secs or secs <= 0 then return '', 0 end
+        if rules == 'HS' then
+            if secs > 25 then return '_LIG_', 2 elseif secs > 22 then return '(LIG)', 1 elseif secs < 12 then return 'NESA', 0 end
+        else
+            if secs > 22 then return 'LIG', 1 elseif secs < 15 then return 'NESA', 1 end
+        end
+        return '', 0
+    end
+    -- THE GROOVE CLOCK on the LSO tab reads the pass the grader is timing: it
+    -- starts when the grader starts the groove (established on final inside
+    -- 3/4 nm), stops at touchdown, and after the pass shows the very number the
+    -- grade got.  Until beta71 it ran off the feed's coarse GROOVE label, which
+    -- starts and stops at other moments.  CASE III is not timed.
+    carrier.grooveShow = function()
+        local now = DCS.getRealTime() or 0
+        local m, e, down, t0
+        if carrier.recoveryCase ~= 'III' then
+            for modex, p in base.pairs(carrier.lsoPass or {}) do
+                if p.t0 and ((not t0) or p.t0 > t0) then
+                    local stop = p.tT or (p.goneT and (p.t1 or p.goneT))    -- touched down, or last seen flying
+                    m, t0, e, down = modex, p.t0, (stop or now) - p.t0, (stop ~= nil)
+                end
+            end
+        end
+        local g = carrier.lastGroove
+        if m then
+            setText('lblGrooveTimer', string.format('%d s', math.floor(math.max(e, 0) + (down and 0.5 or 0))))
+            setText('lblGrooveLast', (down and 'ON DECK:  ' or 'IN GROOVE:  ') .. m:sub(1, 8))
+        elseif g and (g.secs or 0) > 0 then
+            local tag = LSO.groove(g.secs, LSO.rules())
+            setText('lblGrooveTimer', string.format('%d s', g.secs))
+            setText('lblGrooveLast', string.format('LAST PASS:  %s   (%s)', g.modex:sub(1, 8), (tag ~= '') and tag or 'on time'))
+        elseif g then
+            setText('lblGrooveTimer', '-- s')
+            setText('lblGrooveLast', string.format('LAST PASS:  %s   (%s)', g.modex:sub(1, 8), g.why or 'not timed'))
+        else
+            setText('lblGrooveTimer', '-- s')
+            setText('lblGrooveLast', '(waiting for a pass)')
+        end
+    end
+    -- zacc[pos] = { gs = sum, gn = samples, lu = sum, ln = samples }: the MEAN
+    -- over a position is what gets sized.  endState TRAP / B / WO; wire 1-4 or
+    -- nil; secs = groove time (nil or 0 = not timed); cut = hook low at the ramp.
+    LSO.grade = function(zacc, endState, wire, secs, rules, cut)
+        local hs = (rules == 'HS')
+        local sh, anyVery, anyPlain, plainClose, devPos = {}, false, false, 0, 0
+        for _, z in base.ipairs(LSO.POS) do
+            local name, a = z[1], zacc[z[1]]
+            if a then
+                local worst = 0
+                if LSO.GS[name] and (a.gn or 0) > 0 then
+                    local v = a.gs / a.gn
+                    local s = LSO.size(v, LSO.GS[name])
+                    if s > 0 then sh[#sh + 1] = LSO.mark(v > 0 and 'H' or 'LO', s) .. name end
+                    if s > worst then worst = s end
+                end
+                if (a.ln or 0) > 0 then
+                    local v = a.lu / a.ln
+                    local s = LSO.size(v, LSO.LU[name])
+                    if s > 0 then sh[#sh + 1] = LSO.mark(v > 0 and 'LUR' or 'LUL', s) .. name end
+                    if s > worst then worst = s end
+                end
+                if worst == 3 then anyVery = true end
+                if worst == 2 then anyPlain = true end
+                if worst >= 2 and (name == 'IC' or name == 'AR' or name == 'IW') then plainClose = plainClose + 1 end
+                if worst >= 1 then devPos = devPos + 1 end
+            end
+        end
+        local tag, late = LSO.groove(secs, rules)
+        if tag ~= '' then sh[#sh + 1] = tag end
+        local grade
+        if cut then grade = 'C'
+        elseif endState == 'WO' then grade = 'WO'
+        elseif endState == 'B' then grade = 'B'
+        elseif anyVery or plainClose >= 2 or late == 2 then grade = '--'
+        else
+            local step                               -- 0 _OK_, 1 OK, 2 (OK), 3 --
+            if anyPlain then step = 2
+            elseif (not hs) and devPos >= 3 then step = 2
+            elseif devPos > 0 then step = 1
+            elseif (not hs) and wire == 3 then step = 0
+            else step = 1 end
+            step = step + late
+            if hs and step < 1 then step = 1 end
+            grade = ({ [0] = '_OK_', 'OK', '(OK)', '--' })[step]
+            if wire == 1 then
+                if hs then
+                    if grade == 'OK' or grade == '(OK)' then grade = '--' end
+                elseif grade == 'OK' or grade == '_OK_' then
+                    grade = '(OK)'
+                end
+            end
+        end
+        return grade, table.concat(sh, ' '), (LSO.POINTS[hs and 'HS' or 'SQN'][grade] or 0)
     end
 
-    do  -- self-test (same cases the Python mirror validated)
+    do  -- self-test: one case per rule that can go wrong
         local function mk(gs, lu)
             local t = {}
-            for _, zz in base.ipairs(LSO_ZONES) do t[zz[1]] = { gs = gs * 4, lu = lu * 4, n = 4 } end
+            for _, z in base.ipairs(LSO.POS) do t[z[1]] = { gs = gs, gn = 1, lu = lu, ln = 1 } end
             return t
         end
-        local g1 = lsoGradeCore(mk(0, 0), 'TRAP')
-        local g2 = lsoGradeCore(mk(0.5, 0), 'TRAP')
-        local z3 = mk(0, 0); z3.AR = { gs = -1.0 * 4, lu = 0, n = 4 }
-        local g3 = lsoGradeCore(z3, 'TRAP')
-        if g1 == 'OK' and g2 == 'FAIR' and g3 == 'C' then
+        local hi = mk(0, 0); hi.X = { gs = 0.5, gn = 1, lu = 0, ln = 1 }                 -- (H)X only
+        local got = table.concat({
+            (LSO.grade(mk(0, 0), 'TRAP', 3, 18, 'SQN')),      -- _OK_
+            (LSO.grade(mk(0, 0), 'TRAP', 2, 18, 'SQN')),      -- OK
+            (LSO.grade(mk(0, 0), 'TRAP', 3, 24, 'SQN')),      -- OK   (long groove costs one)
+            (LSO.grade(hi, 'TRAP', 3, 18, 'SQN')),            -- OK
+            (LSO.grade(hi, 'TRAP', 1, 18, 'SQN')),            -- (OK) (1-wire)
+            (LSO.grade(mk(0.5, 0), 'TRAP', 3, 18, 'SQN')),    -- (OK) (small at 3+ positions)
+            (LSO.grade(mk(0, 0), 'TRAP', 3, 18, 'HS')),       -- OK   (no _OK_)
+            (LSO.grade(hi, 'TRAP', 1, 18, 'HS')),             -- --   (1-wire)
+            (LSO.grade(mk(0, 0), 'TRAP', 3, 26, 'HS')),       -- --   (_LIG_)
+            (LSO.grade(mk(0, 0), 'TRAP', 3, 18, 'SQN', true)),-- C
+        }, ' ')
+        if got == '_OK_ OK OK OK (OK) (OK) OK -- -- C' then
             logInfo('auto-paddles self-test PASS')
         else
-            logErr('auto-paddles SELF-TEST FAILED: ' .. tostring(g1) .. '/' .. tostring(g2) .. '/' .. tostring(g3))
+            logErr('auto-paddles SELF-TEST FAILED: ' .. got)
         end
     end
 
-    local function finishLsoPass(modex, p, endState, wire)
-        local grade, shs = lsoGradeCore(p.z or {}, endState)
-        local secs = math.floor(((p.t1 or p.t0 or 0) - (p.t0 or 0)) + 0.5)
-        carrier.lsoGrades = carrier.lsoGrades or {}
-        table.insert(carrier.lsoGrades, 1, {
-            modex = modex, grade = grade, sh = shs, wire = wire, secs = secs })
-        while #carrier.lsoGrades > 5 do table.remove(carrier.lsoGrades) end
+    -- TRAP SHEET: greenie points per grade, a session tally on the panel and
+    -- every pass appended to Saved Games\DCS\CarrierGUI\trapsheet.csv so the
+    -- board survives a restart (all in game, no web page).
+    local function lsoTally(add)
+        local t = carrier.lsoTally or { n = 0, pts = 0, traps = 0, tries = 0 }
+        carrier.lsoTally = t
+        if add then
+            t.n = t.n + 1
+            t.pts = t.pts + (add.pts or 0)
+            t.tries = t.tries + 1
+            if add.grade ~= 'B' and add.grade ~= 'WO' then t.traps = t.traps + 1 end
+        end
+        return t
+    end
+    local function lsoTrapSheet(g)
+        base.pcall(function()
+            local dir = lfs.writedir() .. 'CarrierGUI\\'
+            if not lfs.attributes(dir) then lfs.mkdir(dir) end
+            local path = dir .. 'trapsheet.csv'
+            -- wire: a bare number is the game's own; "~2" is this panel's estimate
+            local HDR = 'date,time,mission_time_s,modex,grade,points,shorthand,wire,groove_s,rules,game_lso'
+            -- a sheet with other columns (an older build): keep it under a
+            -- dated name and start a new one
+            local old = io.open(path, 'r')
+            if old then
+                local first = old:read('*l') or ''
+                old:close()
+                if first ~= HDR then os.rename(path, dir .. 'trapsheet-until-' .. os.date('%Y%m%d-%H%M%S') .. '.csv') end
+            end
+            local isNew = not lfs.attributes(path)
+            local f = io.open(path, 'a'); if not f then return end
+            if isNew then f:write(HDR .. '\n') end
+            local mt = (DCS.getModelTime and DCS.getModelTime()) or 0
+            f:write(string.format('%s,%s,%d,%s,%s,%s,%s,%s,%d,%s,%s\n', os.date('%Y-%m-%d'), os.date('%H:%M:%S'),
+                math.floor(mt), (g.modex or ''):gsub(',', ' '), g.grade, tostring(g.pts or 0),
+                g.sh or '', g.wire and ((g.wireEst and '~' or '') .. g.wire) or '', g.secs or 0, g.rules or '',
+                g.game or ''))
+            f:close()
+        end)
+    end
+
+    local function finishLsoPass(modex, p, endState)
         carrier.lsoPass[modex] = nil
-        logInfo(string.format('auto-paddles: %s %s %s %s %ds', modex, grade,
-            shs ~= '' and shs or 'clean', wire and (wire .. '-wire') or '-', secs))
+        -- not an approach at all (a jet crossing the window high): no grade
+        if not p.touched and (p.minH or 999) > 110 then return end
+        -- touchdown point and time, carried on from the last two samples in the
+        -- air: the feed is about one sample a second, 55 m apart
+        -- (s.h is the HOOK's height; the samples are the last two with the
+        -- hook still clear of the deck, so the flare after that does not matter)
+        local wire, tTouch = nil, p.t1
+        local s1, s2 = p.a1, p.a2
+        if s1 and s2 and s2.h > s1.h and s2.dtg > s1.dtg then
+            local td = s1.dtg - s1.h * (s2.dtg - s1.dtg) / (s2.h - s1.h)
+            if endState == 'TRAP' then
+                wire = 3 - math.floor(td / LSO.WIRE_M + 0.5)
+                if wire < 1 then wire = 1 elseif wire > 4 then wire = 4 end
+            end
+            if s1.t > s2.t then tTouch = s1.t + (s1.dtg - td) * (s1.t - s2.t) / (s2.dtg - s1.dtg) end
+            -- came down before the next sample past the ramp: carry the same
+            -- line on to the ramp for the height over it
+            if not p.rampH and endState ~= 'WO' and s1.dtg > LSO.RAMP then
+                p.rampH = s1.h - (s1.dtg - LSO.RAMP) * (s2.h - s1.h) / (s2.dtg - s1.dtg)
+            end
+        end
+        local secs = (p.t0 and tTouch and endState ~= 'WO') and math.floor(tTouch - p.t0 + 0.5) or 0
+        -- CASE III is a straight-in from miles out: groove time means nothing
+        local timed = (carrier.recoveryCase ~= 'III') and secs or 0
+        carrier.lastGroove = { modex = modex, secs = timed,
+            why = (endState == 'WO') and 'wave-off' or ((carrier.recoveryCase == 'III') and 'CASE III: not timed' or 'not timed') }
+        local rules = LSO.rules()
+        local cut = (p.rampH ~= nil and p.rampH < 1.5)
+        -- THE WIRE.  The game's own LSO result, when this server passes it on
+        -- (server hook v5), is the truth and is used for the wire rules.  The
+        -- wire worked out here from one position a second is an estimate: it
+        -- is shown as "~2-wire" and does NOT move the grade.
+        local g = { modex = modex, sh = '', wire = wire, wireEst = (wire ~= nil), secs = secs, rules = rules,
+                    z = p.z or {}, endState = endState, timed = timed, cut = cut, t = DCS.getRealTime() or 0 }
+        local game = nil
+        for i, w in base.ipairs(carrier.lsoGame or {}) do
+            if (g.t - w.t) < 40 and LSO.sameJet(modex, w.ids) then game = table.remove(carrier.lsoGame, i); break end
+        end
+        if game then
+            g.game = game.text
+            if endState == 'TRAP' and game.wire then g.wire, g.wireEst = game.wire, false end
+        end
+        g.grade, g.sh, g.pts = LSO.grade(g.z, endState, (not g.wireEst) and g.wire or nil, timed, rules, cut)
+        -- on a server that sends results, hold the tally and the trap sheet a
+        -- few seconds so a result that comes just after still gets in
+        if carrier.lsoGameOn and not g.game then g.due = g.t + 6 end
+        carrier.lsoGrades = carrier.lsoGrades or {}
+        table.insert(carrier.lsoGrades, 1, g)
+        while #carrier.lsoGrades > 5 do
+            local old = table.remove(carrier.lsoGrades)
+            if old.due then old.due = nil; lsoTally(old); lsoTrapSheet(old) end
+        end
+        if not g.due then lsoTally(g); lsoTrapSheet(g) end
+        -- TOWER scope: flag the jet that is coming round again
+        if carrier.towerNote and (g.grade == 'B' or g.grade == 'WO') then
+            carrier.towerNote(modex, g.grade == 'B' and 'BOLTER' or 'WAVE-OFF')
+        end
+        logInfo(string.format('auto-paddles (%s): %s %s %s %s %ds%s%s', LSO.NAME[rules], modex, g.grade,
+            g.sh ~= '' and g.sh or 'clean', g.wire and ((g.wireEst and '~' or '') .. g.wire .. '-wire') or '-', secs,
+            p.rampH and string.format('  hook over ramp %.1f m', p.rampH) or '',
+            g.game and ('  game: ' .. g.game) or ''))
+    end
+
+    carrier.lsoGameResult = function(...) return LSO.gameResult(...) end
+    -- the game's own LSO result for a pass, passed on by the server hook:
+    -- "<ids> <wire or 0> <the LSO comment>".  ids = every way the server can name
+    -- the jet (number ending the unit name, tail number, callsign, unit name),
+    -- comma-separated: the panel's own name for it depends on the data source.
+    LSO.key = function(v) return (tostring(v or ''):lower():gsub('[^%w]', '')) end
+    LSO.sameJet = function(modex, ids)
+        local k = LSO.key(modex)
+        if k == '' then return false end
+        for id in tostring(ids or ''):gmatch('[^,]+') do if LSO.key(id) == k then return true end end
+        return false
+    end
+    LSO.gameResult = function(modex, wire, text)
+        local nowT = DCS.getRealTime() or 0
+        wire = tonumber(wire)
+        if wire and (wire < 1 or wire > 4) then wire = nil end
+        text = (text or ''):gsub('^%s*LSO:%s*', ''):gsub('%s+', ' '):gsub('[,\r\n]', ' ')
+        logInfo('game LSO result: ' .. tostring(modex) .. '  ' .. text)
+        -- a pass already graded and still held: put the result in
+        for _, g in base.ipairs(carrier.lsoGrades or {}) do
+            if LSO.sameJet(g.modex, modex) and not g.game and (nowT - (g.t or 0)) < 20 then
+                g.game = text
+                if g.endState == 'TRAP' and wire then
+                    g.wire, g.wireEst = wire, false
+                    local old = g.pts
+                    g.grade, g.sh, g.pts = LSO.grade(g.z or {}, g.endState, wire, g.timed, g.rules, g.cut)
+                    if not g.due and carrier.lsoTally then carrier.lsoTally.pts = carrier.lsoTally.pts + (g.pts - old) end
+                end
+                if g.due then g.due = nil; lsoTally(g); lsoTrapSheet(g) end
+                return
+            end
+        end
+        carrier.lsoGame = carrier.lsoGame or {}                              -- pass not finished here yet
+        table.insert(carrier.lsoGame, 1, { ids = modex, wire = wire, text = text, t = nowT })
+        while #carrier.lsoGame > 12 do table.remove(carrier.lsoGame) end
     end
 
     -- fed once per poll from readPatternState (works CASE I/II visual + III)
@@ -2628,73 +3599,109 @@ return 'ERR|' .. tostring(resE)
         local nowT = DCS.getRealTime() or 0
         local deckStr = (carrier.q and carrier.q.deck) or ''
         local seen = {}
+        -- held grades whose wait for the game's result is over
+        for _, g in base.ipairs(carrier.lsoGrades or {}) do
+            if g.due and nowT >= g.due then g.due = nil; lsoTally(g); lsoTrapSheet(g) end
+        end
         for _, r in base.ipairs(list) do
             seen[r.modex] = true
-            local ra, rs = (r.ahead or 0) - LSO_TDP_A, (r.stbd or 0) - LSO_TDP_S
-            local dtg = -ra * LSO_C9 + rs * LSO_S9
-            local lu  =  ra * LSO_S9 + rs * LSO_C9
-            local altft = r.alt or 0
-            local inG = dtg > 40 and dtg < 1500 and math.abs(lu) < 250 and altft < 800
+            local ra, rs = (r.ahead or 0) - LSO.CL_A, (r.stbd or 0) - LSO.CL_S
+            local dtg = LSO.AIM - (ra * LSO.C9 - rs * LSO.S9)   -- metres to go along the centreline to the aim point
+            local lu  = ra * LSO.S9 + rs * LSO.C9               -- metres right (+) / left (-) of it
+            -- HOOK height over the deck (feed altitude is whole feet, rounded down)
+            local hM  = ((r.alt or 0) + 0.5) / 3.28084 - LSO.DECK_M - LSO.HOOK_H
             local p = P[r.modex]
-            if inG then
+            if dtg > -130 and dtg < 2800 and math.abs(lu) < 400 and hM < 200 then
                 if not p then
-                    p = { z = {}, t0 = nowT, minDtg = dtg }
+                    p = { z = {} }
                     P[r.modex] = p
                 end
-                p.t1 = nowT
-                if dtg < (p.minDtg or 9e9) then p.minDtg = dtg end
-                for _, zz in base.ipairs(LSO_ZONES) do
-                    if dtg >= zz[3] and dtg < zz[2] then
-                        local gsDeg = math.deg(math.atan2((altft - LSO_DECK_FT) / 3.28084, dtg)) - 3.5
-                        local luDeg = math.deg(math.atan2(lu, dtg))
-                        local a = p.z[zz[1]] or { gs = 0, lu = 0, n = 0 }
-                        a.gs, a.lu, a.n = a.gs + gsDeg, a.lu + luDeg, a.n + 1
-                        p.z[zz[1]] = a
-                        break
+                if p.goneT then p.goneT = nil; p.touched = true end      -- lost on deck, flying again: touch and go
+                local s1 = p.s1
+                if not s1 or s1.dtg ~= dtg or s1.h ~= hM then           -- a new sample, not a repeat of the last
+                    p.t1 = nowT
+                    if dtg < (p.minDtg or 9e9) then p.minDtg = dtg end
+                    if hM < (p.minH or 9e9) then p.minH = hM end
+                    -- GROOVE START: established on final (tracking within 15 deg
+                    -- of the centreline and within 3 deg of it) or crossing it,
+                    -- inside 3/4 nm
+                    if not p.t0 and s1 and dtg <= 1389 and (s1.dtg - dtg) > 3 then
+                        local trk = math.deg(math.atan2(lu - s1.lu, s1.dtg - dtg))
+                        if lu * s1.lu < 0 then
+                            -- crossed it between the two samples: the moment it did
+                            p.t0 = s1.t + (nowT - s1.t) * math.abs(s1.lu) / (math.abs(s1.lu) + math.abs(lu))
+                        elseif math.abs(trk) < 15 and math.abs(math.deg(math.atan2(lu, dtg))) < 3 then
+                            -- flew this whole step lined up, so it was established
+                            -- by the start of it (not before 3/4 nm)
+                            p.t0 = (s1.dtg <= 1389) and s1.t or nowT
+                        end
                     end
+                    -- deviations count from the start of the groove: the turn
+                    -- onto final is not an error at the X
+                    local name, gsE, luE = LSO.measure(dtg, lu, hM)
+                    if name and p.t0 and hM > 0 then
+                        local a = p.z[name] or { gs = 0, gn = 0, lu = 0, ln = 0 }
+                        p.z[name] = a
+                        if gsE then a.gs, a.gn = a.gs + gsE, a.gn + 1 end
+                        a.lu, a.ln = a.lu + luE, a.ln + 1
+                    end
+                    -- height over the ramp, between the samples either side of it
+                    if s1 and s1.dtg > LSO.RAMP and dtg <= LSO.RAMP and not p.rampH then
+                        p.rampH = s1.h + (hM - s1.h) * (s1.dtg - LSO.RAMP) / (s1.dtg - dtg)
+                    end
+                    if hM < 0 and dtg < 80 then                              -- hook on the deck
+                        p.touched = true
+                        p.tT = p.tT or (s1 and (s1.t + nowT) / 2 or nowT)   -- touched down between the two samples
+                    end
+                    local s = { dtg = dtg, lu = lu, h = hM, t = nowT }
+                    p.s1 = s
+                    if hM > 0.3 then p.a2 = p.a1; p.a1 = s end
                 end
-                if altft < LSO_DECK_FT + 15 and dtg < 200 then p.sawDeck = true end
-                p.prev2 = p.prev1
-                p.prev1 = { dtg = dtg, altft = altft }
             elseif p then
-                -- still airborne in the pattern but left the groove: bolter
-                -- only if it actually got down to the deck, else own waveoff
-                local st = p.sawDeck and 'B' or 'WO'
-                finishLsoPass(r.modex, p, st, nil)
+                -- still flying but out of the window: bolter if it touched the
+                -- deck, otherwise a wave-off
+                -- (lost for a moment while rolling on deck, or seen within
+                -- 1.5 m of it, counts as touching)
+                if p.goneT or (p.minH or 9) < 0.3 then p.touched = true end
+                finishLsoPass(r.modex, p, p.touched and 'B' or 'WO')
             end
         end
         -- jets that vanished from the pattern feed mid-pass
         for modex, p in base.pairs(P) do
             if not seen[modex] then
-                if deckStr:find(modex, 1, true) or (p.minDtg or 999) < 80 then
-                    -- ON DECK: trapped.  Wire from the deck-plane crossing,
-                    -- interpolated between the last two airborne samples.
-                    local wire = 3
-                    local s1, s2 = p.prev1, p.prev2
-                    if s1 and s2 and s2.altft > s1.altft then
-                        local f = (s2.altft - LSO_DECK_FT) / math.max(1, s2.altft - s1.altft)
-                        local td = s2.dtg + (s1.dtg - s2.dtg) * f
-                        wire = 3 - math.floor(td / 12 + 0.5)
-                        if wire < 1 then wire = 1 elseif wire > 4 then wire = 4 end
-                    end
-                    finishLsoPass(modex, p, 'TRAP', wire)
-                elseif nowT - (p.t1 or 0) > 5 then
-                    local st = p.sawDeck and 'B' or 'WO'
-                    finishLsoPass(modex, p, st, nil)
+                p.goneT = p.goneT or nowT
+                if deckStr:find(modex, 1, true) then
+                    finishLsoPass(modex, p, 'TRAP')                      -- stopped on deck
+                elseif nowT - p.goneT >= 3 then
+                    -- gone three seconds: rolling out on deck (trap) if it was
+                    -- last seen down at the wires, else it left (wave-off)
+                    if (p.minDtg or 999) < 80 and (p.minH or 999) < 6 then finishLsoPass(modex, p, 'TRAP')
+                    else finishLsoPass(modex, p, p.touched and 'B' or 'WO') end
                 end
             end
         end
     end
 
     local function renderLsoGrades()
-        setText('lblEventsHdr', 'LSO GRADES  ·  auto-paddles')
+        local t = lsoTally()
+        local rules = LSO.rules()
+        local other = (rules == 'HS') and 'squadron' or 'Hornet School'
+        if t.n > 0 then
+            setText('lblEventsHdr', string.format('LSO  %dx  %.1f  BR %d%%  ·  %s rules  (click: %s)',
+                t.n, t.pts / t.n, math.floor(100 * t.traps / math.max(1, t.tries) + 0.5), LSO.NAME[rules], other))
+        else
+            setText('lblEventsHdr', string.format('LSO GRADES  ·  %s rules  (click: %s)', LSO.NAME[rules], other))
+        end
         local G = carrier.lsoGrades or {}
         for i = 1, 3 do
             local g = G[i]
             if g then
-                local w = g.wire and (g.wire .. '-wire') or (g.grade == 'B' and 'bolter' or '')
-                setText('lblEvent' .. i, string.format('%-7s  %-4s  %s   %s   %ds',
-                    g.modex:sub(1, 7), g.grade, g.sh ~= '' and g.sh or 'clean', w, g.secs or 0))
+                local w = g.wire and ((g.wireEst and '~' or '') .. g.wire .. '-wire') or (g.grade == 'B' and 'bolter' or '')
+                local gt = g.secs or 0
+                setText('lblEvent' .. i, string.format('%-7s  %-4s %s  %s   %s   %s%s',
+                    g.modex:sub(1, 7), g.grade, tostring(g.pts or 0),
+                    g.sh ~= '' and g.sh or 'clean', w, gt > 0 and (gt .. 's') or '',
+                    g.game and ('   game: ' .. g.game:sub(1, 26)) or ''))
             elseif i == 1 then
                 setText('lblEvent1', '(no graded passes yet)')
             else
@@ -2703,14 +3710,159 @@ return 'ERR|' .. tostring(resE)
         end
     end
 
+    local LSO_CEIL_FT = 1500
+    -- ─── TOWER pattern scope (beta70) ─────────────────────────────────────
+    -- Everyone who has left the stack: the commence from point 3, the initial,
+    -- the break, the pattern, the groove, and whoever bolters or is waved off
+    -- and comes round again.  Bow to the RIGHT, port UP (the view from the
+    -- tower), 46 px per nm, ship at (312,320): 6.5 nm astern .. 4.6 nm ahead,
+    -- 6 nm to port .. 1.8 nm to starboard.  Positions are the pattern feed's
+    -- (metres ahead / to starboard of the ship, ship-heading frame).
+    --   bright = inbound: cleared down (Charlie), commencing, or under the
+    --            stack (1,600 ft; 2,000 ft in CASE III); tagged with where it
+    --            is in the pattern, or BOLTER / WAVE-OFF for 90 s after one
+    --   dim    = still holding overhead
+    -- A bright jet outside the picture is pinned to its edge with its range.
+    carrier.TP = { X = 312, Y = 320, S = 46, L = 18, R = 522, T = 48, B = 398 }
+    carrier.towerNote = function(modex, text)
+        carrier.twrNote = carrier.twrNote or {}
+        carrier.twrNote[modex] = { text = text, t = DCS.getRealTime() or 0 }
+    end
+    carrier.readTowerScope = function()
+        local TP = carrier.TP
+        local nowT = DCS.getRealTime() or 0
+        local instr = (carrier.recoveryCase == 'III')
+        local st = carrier.stkState or {}
+        local notes = carrier.twrNote or {}
+        local NAMED = { INITIAL = true, BREAK = true, DOWNWIND = true, ABEAM = true, ['180'] = true, ['90'] = true, GROOVE = true }
+        local act, hold = {}, {}
+        for _, r in base.ipairs(carrier.patAll or {}) do
+            local e = { modex = r.modex, alt = r.alt, a = r.ahead / 1852.0, s = r.stbd / 1852.0 }
+            e.nm = math.sqrt(e.a * e.a + e.s * e.s)
+            local note = notes[r.modex]
+            if note and nowT - note.t > 90 then notes[r.modex] = nil; note = nil end
+            local state = st[r.modex]
+            local low = r.alt <= (instr and 2000 or 1600)
+            if note then e.tag = note.text
+            elseif low and NAMED[r.point] then e.tag = r.point
+            elseif state == 'CHARLIE' or state == 'COMMENCING' then e.tag = low and '' or 'COMMENCE'
+            else e.tag = '' end
+            if low or note or state == 'CHARLIE' or state == 'COMMENCING' then act[#act + 1] = e
+            else hold[#hold + 1] = e end
+        end
+        table.sort(act,  function(a, b) return a.nm < b.nm end)
+        table.sort(hold, function(a, b) return a.nm < b.nm end)
+        setText('lblTwrPatHdr', instr and 'APPROACH  ·  final bearing  ·  bolter pattern'
+                                       or  'PATTERN  ·  commence -> break -> groove')
+        setText('lblTwrSvHdr', string.format('%d inbound  ·  %d holding', #act, #hold))
+        local placed = {}
+        -- a datablock goes beside its blip; if another is there it steps down,
+        -- then up, a line at a time, staying inside the scope
+        local function freeY(lx, ly0, w)
+            local ly = ly0
+            for k = 0, 16 do
+                local step = math.floor((k + 1) / 2) * 12
+                ly = ly0 + ((k % 2 == 1) and step or -step)
+                if k == 0 then ly = ly0 end
+                local hit = (ly < TP.T - 2) or (ly > TP.B - 10)
+                if not hit then
+                    for _, q in base.ipairs(placed) do
+                        if lx < q.x + q.w and q.x < lx + w and math.abs(q.y - ly) < 12 then hit = true break end
+                    end
+                end
+                if not hit then break end
+            end
+            placed[#placed + 1] = { x = lx, y = ly, w = w }
+            return ly
+        end
+        carrier.tpPrev = carrier.tpPrev or {}
+        local seen = {}
+        for i = 1, 12 do
+            local e = act[i]
+            if e then
+                local px = math.floor(TP.X + e.a * TP.S + 0.5)
+                local py = math.floor(TP.Y + e.s * TP.S + 0.5)
+                local off = false
+                if px < TP.L then px, off = TP.L, true elseif px > TP.R then px, off = TP.R, true end
+                if py < TP.T then py, off = TP.T, true elseif py > TP.B then py, off = TP.B, true end
+                setBounds('tpDot' .. i, px - 2, py - 2, 5, 5)
+                -- leader: which way it is moving on the picture
+                seen[e.modex] = true
+                local pv = carrier.tpPrev[e.modex]
+                local vx, vy = pv and (px - pv.x) or 0, pv and (py - pv.y) or 0
+                local vl = math.sqrt(vx * vx + vy * vy)
+                if vl > 0.5 and vl < 40 and not off then pv.ux, pv.uy = vx / vl, vy / vl end
+                local ux, uy = pv and pv.ux, pv and pv.uy
+                if ux and not off then
+                    setBounds('tpv' .. i .. 'a', px + math.floor(ux * 7 + 0.5) - 1, py + math.floor(uy * 7 + 0.5) - 1, 3, 3)
+                    setBounds('tpv' .. i .. 'b', px + math.floor(ux * 12 + 0.5) - 1, py + math.floor(uy * 12 + 0.5) - 1, 3, 3)
+                else
+                    setBounds('tpv' .. i .. 'a', -300, -300, 3, 3)
+                    setBounds('tpv' .. i .. 'b', -300, -300, 3, 3)
+                end
+                carrier.tpPrev[e.modex] = { x = px, y = py, ux = ux, uy = uy }
+                local altTxt = (e.alt < 2000) and tostring(math.floor(e.alt / 50 + 0.5) * 50)
+                                               or string.format('%.1fk', e.alt / 1000)
+                local text = e.modex:sub(1, 6) .. ' ' .. altTxt
+                if e.tag ~= '' then text = text .. ' ' .. e.tag end
+                if off then text = text .. string.format(' %dnm', math.floor(e.nm + 0.5)) end
+                local w = #text * 7 + 4
+                local lx = px + 7
+                if lx + w > TP.R + 4 then lx = px - 7 - w end       -- near the right edge: datablock on the left
+                local ly = freeY(lx, py - 6, w)
+                setText('tpLbl' .. i, text)
+                setBounds('tpLbl' .. i, lx, ly, 150, 13)
+            else
+                setBounds('tpDot' .. i, -300, -300, 5, 5)
+                setText('tpLbl' .. i, '')
+                setBounds('tpLbl' .. i, -300, -300, 118, 13)
+                setBounds('tpv' .. i .. 'a', -300, -300, 3, 3)
+                setBounds('tpv' .. i .. 'b', -300, -300, 3, 3)
+            end
+        end
+        for m in base.pairs(carrier.tpPrev) do if not seen[m] then carrier.tpPrev[m] = nil end end
+        -- holding jets: dim, and only where they are inside the picture
+        local k = 0
+        for _, e in base.ipairs(hold) do
+            local px = math.floor(TP.X + e.a * TP.S + 0.5)
+            local py = math.floor(TP.Y + e.s * TP.S + 0.5)
+            if k < 8 and px >= TP.L and px <= TP.R and py >= TP.T and py <= TP.B then
+                k = k + 1
+                local text = string.format('%s %dk', e.modex:sub(1, 4), math.floor(e.alt / 1000 + 0.5))
+                local w = #text * 6 + 4
+                local lx = px + 6
+                if lx + w > TP.R + 4 then lx = px - 6 - w end
+                setBounds('tpHold' .. k, px - 2, py - 2, 4, 4)
+                setText('tpHoldL' .. k, text)
+                setBounds('tpHoldL' .. k, lx, freeY(lx, py - 6, w), 60, 12)
+            end
+        end
+        for i = k + 1, 8 do
+            setBounds('tpHold' .. i, -300, -300, 4, 4)
+            setText('tpHoldL' .. i, '')
+            setBounds('tpHoldL' .. i, -300, -300, 60, 12)
+        end
+    end
+
     local function readPatternState()
         local content = (carrier.q and carrier.q.pattern) or ''
         if content == '' and not carrier.olympusActive then content = slurp(PATTERN_FILE_V13) end
-        local list = {}
+        local list, all = {}, {}
+        carrier.patAll = all
         for line in content:gmatch('[^\r\n]+') do
             -- modex|alt|ias|point|acAhead|acStbd
             local modex, alt, ias, point, ahead, stbd =
-                line:match('([^|]+)|(%-?%d+)|(%-?%d+)|([^|]+)|(%-?%d+)|(%-?%d+)')
+                line:match('([^|]+)|(%-?%d+)|(%-?%d+)|([^|]+)|(%-?[%d%.]+)|(%-?[%d%.]+)')
+            -- The LSO's picture is the landing pattern only: nothing above
+            -- LSO_CEIL_FT (the overhead stack starts at 2000 ft and belongs to
+            -- TOWER / MARSHALL).  Break 800, downwind 600, spin and CASE III
+            -- final 1200 all sit under it.
+            -- (the TOWER scope takes every jet in the feed, holding ones included)
+            if modex then
+                all[#all + 1] = { modex = modex, alt = tonumber(alt) or 0, point = point,
+                    ahead = tonumber(ahead) or 0, stbd = tonumber(stbd) or 0 }
+            end
+            if modex and (tonumber(alt) or 0) > LSO_CEIL_FT then modex = nil end
             if modex then
                 table.insert(list, { modex = modex, alt = tonumber(alt) or 0,
                     ias = tonumber(ias) or 0, point = point,
@@ -2730,8 +3882,6 @@ return 'ERR|' .. tostring(resE)
             -- along the centreline (x) + lineup (acStbd) as lateral offset (y);
             -- altitude rides in the datablock.  Matches gen_case3.py l3*.
             local fb = carrier.shipFB and mag(carrier.shipFB) or nil   -- magnetic
-            setText('l3Hdr', fb and string.format('CASE III APPROACH  ·  FINAL BEARING %03d (BRC-9)', fb)
-                                or  'CASE III APPROACH  ·  final bearing')
             -- glideslope view draws its own approach line — no bearing leaders
             for i = 1, 8 do
                 setBounds('lvec' .. i .. 'a', -300, -300, 3, 3)
@@ -2743,18 +3893,48 @@ return 'ERR|' .. tostring(resE)
                 for _ = 1, 6 do
                     local hit = false
                     for _, p in base.ipairs(placed3) do
-                        if math.abs(p.x-lx) < 60 and math.abs(p.y-ly) < 12 then hit = true break end
+                        if math.abs(p.x-lx) < 80 and math.abs(p.y-ly) < 12 then hit = true break end
                     end
                     if not hit then break end
                     ly = ly + 12
                 end
                 return ly
             end
+            -- distance to go for everyone, then Approach Alpha / Bravo for any jet
+            -- on final the marshal did not see push (nearest first), and keep the
+            -- rest of the pattern's letters alive (a bolter keeps its controller)
+            local fin, all = {}, {}
+            for _, r in base.ipairs(list) do
+                all[#all + 1] = { r.modex }
+                local ra, rs = (r.ahead or 0) - LSO.CL_A, (r.stbd or 0) - LSO.CL_S
+                local d = (LSO.AIM - (ra * LSO.C9 - rs * LSO.S9)) / 1852.0
+                if d >= -0.3 and d <= 11 then fin[#fin + 1] = { mx = r.modex, d = d } end
+            end
+            table.sort(fin, function(a, b) return a.d < b.d end)
+            local finMx = {}
+            for _, f in base.ipairs(fin) do finMx[#finMx + 1] = { f.mx, f.d } end
+            base.pcall(carrier.apchAssign, finMx)
+            base.pcall(carrier.apchAssign, all, true)
+            local onA, onB                                          -- nearest jet on each controller
+            for _, f in base.ipairs(fin) do
+                local k = carrier.apchOf(f.mx)
+                if k == 'A' and not onA then onA = f.mx elseif k == 'B' and not onB then onB = f.mx end
+            end
+            setText('l3Hdr', string.format('CASE III  ·  FB %s (BRC-9)  ·  ALPHA %s  ·  BRAVO %s',
+                fb and string.format('%03d', fb) or '---', onA or '--', onB or '--'))
+            carrier.l3Mx = {}
             for i = 1, 8 do
                 local r = list[i]
-                local dtg = r and (-(r.ahead or 0) / 1852.0) or nil
+                -- measured along and across the LANDING centreline (angled 9 deg to
+                -- port), the frame the grader uses: a jet on final sits on the line.
+                -- (Off the ship's own track, a jet on final at 6 nm read 0.9 nm right.)
+                local dtg, lat
+                if r then
+                    local ra, rs = (r.ahead or 0) - LSO.CL_A, (r.stbd or 0) - LSO.CL_S
+                    dtg = (LSO.AIM - (ra * LSO.C9 - rs * LSO.S9)) / 1852.0
+                    lat = (ra * LSO.S9 + rs * LSO.C9) / 1852.0
+                end
                 if r and dtg and dtg >= -0.3 and dtg <= 11 then
-                    local lat = (r.stbd or 0) / 1852.0
                     if lat < -1.2 then lat = -1.2 elseif lat > 1.2 then lat = 1.2 end
                     local x = lnm(dtg)
                     local y = math.floor(150 + lat * 38)
@@ -2762,8 +3942,10 @@ return 'ERR|' .. tostring(resE)
                     local lx = x + 6
                     local ly = pfree(lx, y - 6)
                     table.insert(placed3, { x = lx, y = ly })
-                    setText('acftPat' .. i, string.format('%s %dk', r.modex:sub(1, 6), math.floor((r.alt or 0)/1000 + 0.5)))
-                    setBounds('acftPat' .. i, lx, ly, 64, 13)
+                    carrier.l3Mx[i] = r.modex
+                    setText('acftPat' .. i, string.format('%s %d %s', r.modex:sub(1, 6), r.alt or 0,   -- exact feet
+                        carrier.apchOf(r.modex) or ''))
+                    setBounds('acftPat' .. i, lx, ly, 84, 13)
                 else
                     setBounds('acftDot' .. i, -300, -300, 5, 5)
                     setText('acftPat' .. i, '')
@@ -2823,30 +4005,13 @@ return 'ERR|' .. tostring(resE)
                     L[s].active = true
                     L[s].modex  = r.modex
                     L[s].altk   = math.floor((r.alt or 0) / 1000 + 0.5)
+                    L[s].alt    = r.alt or 0
                     L[s].parked = false
                 end
             end
         end
 
-        -- GROOVE TIMER: clock starts when an aircraft is classified GROOVE and
-        -- stops when it leaves (trap or bolter), saved as lastGroove.  Entry/
-        -- exit is detected here at 1 Hz; updateGrooveTimer() refreshes the
-        -- elapsed read-out every frame.
-        carrier.grooveStart = carrier.grooveStart or {}
-        local gnow = DCS.getRealTime() or 0
-        local inGroove = {}
-        for _, r in base.ipairs(list) do
-            if r.point == 'GROOVE' then inGroove[r.modex] = true end
-        end
-        for m in base.pairs(inGroove) do
-            if not carrier.grooveStart[m] then carrier.grooveStart[m] = gnow end
-        end
-        for m, t in base.pairs(carrier.grooveStart) do
-            if not inGroove[m] then
-                carrier.lastGroove = { modex = m, secs = gnow - t }
-                carrier.grooveStart[m] = nil
-            end
-        end
+        -- GROOVE TIMER: the grader's clock (beta71), see carrier.grooveShow
         updateGrooveTimer()
 
         -- NEXT / UPCOMING — the recovery SEQUENCE the LSO works, nearest-to-land
@@ -2881,7 +4046,7 @@ return 'ERR|' .. tostring(resE)
             local cczC = (carrier.q and carrier.q.ccz) or ''
             for line in cczC:gmatch('[^\r\n]+') do
                 local mx, _b, nm, alt, ias, role =
-                    line:match('([^|]+)|(%-?%d+)|(%-?[%d%.]+)|(%-?%d+)|(%-?%d+)|(%a+)')
+                    line:match('([^|]+)|(%-?[%d%.]+)|(%-?[%d%.]+)|(%-?%d+)|(%-?%d+)|(%a+)')
                 if mx and role ~= 'TKR' and not seen[mx] then
                     local nmv, altv = tonumber(nm) or 0, tonumber(alt) or 0
                     if altv < 5500 and nmv < 25 then
@@ -2898,22 +4063,61 @@ return 'ERR|' .. tostring(resE)
             and 'NEXT / UPCOMING  ·  recovery sequence (nearest first)'
             or  (caseII and 'NEXT / UPCOMING  ·  pattern + inbound'
                         or  'NEXT / UPCOMING  ·  in the pattern'))
-        setText('lblLsoApproachCols', caseIII
-            and 'MODEX         RANGE        ALT          GS'
-            or  'MODEX         POINT        ALT          GS')
+        setText('lsoColP', caseIII and 'RANGE  ·  APPROACH' or 'POINT')
+        carrier.lsoSeqMx = {}
         for i = 1, 4 do
             local r = seq[i]
             if r then
-                local tag = (i == 1) and '>' or ' '
-                setText('rowLsoApp' .. i, string.format('%s%-7s  %-9s  %5d ft  %3d kt',
-                    tag, r.modex:sub(1, 7), r.pos, r.alt, r.gs))
+                carrier.lsoSeqMx[i] = caseIII and r.modex or nil
+                local ap = caseIII and carrier.apchWord(carrier.apchOf(r.modex))
+                setText('lsoR' .. i .. 'M', ((i == 1) and '> ' or '') .. r.modex:sub(1, 7))
+                setText('lsoR' .. i .. 'P', tostring(r.pos) .. (ap and ('  ' .. ap) or ''))
+                setText('lsoR' .. i .. 'A', string.format('%d ft', r.alt))
+                setText('lsoR' .. i .. 'G', string.format('%d kt', r.gs))
             else
-                setText('rowLsoApp' .. i, '')
+                for _, k in base.ipairs({ 'M', 'P', 'A', 'G' }) do setText('lsoR' .. i .. k, '') end
             end
         end
     end
 
     -- ─── DECKBOSS top-down deck view ─────────────────────────────────────
+    -- Deck picture <-> ship metres (along = + toward the bow, across = + to
+    -- starboard, from the ship model's origin at mid-length).  Measured
+    -- 2026-12-14 from a Tacview recording of the test mission: a jet parked in
+    -- the patio sat at along -140 / across +24, a jet stopped on the landing
+    -- centreline at -11 / -15.  The picture is 520x139 for a 333 m hull, bow at
+    -- its x=5: 1.496 px per metre along; the hull centreline is at its y=61 and
+    -- 1.6 px per metre across puts both jets where the picture shows them.
+    local DECK_IMG_X, DECK_IMG_Y = 10, 54          -- picture's corner in the dialog
+    local DECK_BOW_X, DECK_HALF_LEN, DECK_PX_ALONG = 5, 166, 1.496
+    local DECK_CL_Y, DECK_PX_ACROSS = 61, 1.6
+    local function deckXY(along, across)
+        if along > 170 then along = 170 elseif along < -170 then along = -170 end
+        if across > 37 then across = 37 elseif across < -44 then across = -44 end
+        return math.floor(DECK_IMG_X + DECK_BOW_X + (DECK_HALF_LEN - along) * DECK_PX_ALONG + 0.5),
+               math.floor(DECK_IMG_Y + DECK_CL_Y - across * DECK_PX_ACROSS + 0.5)
+    end
+    -- Named area for a deck position (same names as the picture).
+    local function deckZone(along, across)
+        if across > 12 and along < 90 then
+            if along > 42 then return 'POINT' end
+            if along > 15 then return 'EL 1' end
+            if along > -8 then return 'CORRAL' end
+            if along > -31 then return 'EL 2' end
+            if along > -62 then return 'ISLAND' end
+            if along > -85 then return 'JUNK YARD' end
+            if along > -108 then return 'EL 3' end
+            return 'PATIO'
+        end
+        -- the angled deck: 9 deg to port of the keel, through -11 / -15
+        local off = across - (-15.3 - 0.158 * (along + 10.8))
+        if along < 60 and off > -13 and off < 13 then return 'LANDING AREA' end
+        if along > 60 then return 'BOW' end
+        if across > -10 and along > -62 then return 'STREET/6-PACK' end
+        if along < -100 then return 'FANTAIL' end
+        return 'PORT SIDE'
+    end
+
     local function readDeckState()
         local content = (carrier.q and carrier.q.deck) or ''
         if content == '' and not carrier.olympusActive then content = slurp(DECK_FILE_V13) end
@@ -2932,55 +4136,70 @@ return 'ERR|' .. tostring(resE)
         for i = 1, 10 do
             local r = rows[i]
             if r then
-                local zone
-                if r.along > 80      then zone = 'BOW'
-                elseif r.along > -20 then zone = 'WAIST/ISLAND'
-                elseif r.along > -90 then zone = '6-PACK'
-                else                      zone = 'JUNKYARD' end
-                setText('rowDbOnDeck' .. i, string.format(
-                    '  %-8s  %+5d m  %+4d m   %s',
-                    r.modex:sub(1, 8), r.along, r.across, zone))
+                local zone = deckZone(r.along, r.across)
+                setText('dbR' .. i .. 'M', r.modex:sub(1, 8))
+                setText('dbR' .. i .. 'A', string.format('%+d m', r.along))
+                setText('dbR' .. i .. 'X', string.format('%+d m', r.across))
+                setText('dbR' .. i .. 'Z', zone)
             else
-                setText('rowDbOnDeck' .. i, '')
+                for _, col in base.ipairs({ 'M', 'A', 'X', 'Z' }) do setText('dbR' .. i .. col, '') end
             end
         end
+        setText('lblDbOnDeckHdrMeta', (#rows > 0) and (#rows .. ' aircraft') or 'deck clear')
 
-        -- Deck spots — red blip + id label over the deck IMAGE, decluttered so
-        -- parked jets don't overlap.  Image frame (x10,y54,520x139): bow = LEFT,
-        -- starboard = TOP.  along +160=bow→x40, -190=stern→x500;
-        -- across +45=stbd→y78, -45=port→y170.  (Linear fit — refine the four
-        -- constants if jets sit off their real spots.)
-        local dplaced = {}
-        local function dfreeY(lx, ly)
-            for _ = 1, 6 do
-                local hit = false
-                for _, p in base.ipairs(dplaced) do
-                    if math.abs(p.x - lx) < 50 and math.abs(p.y - ly) < 12 then hit = true break end
-                end
-                if not hit then break end
-                ly = ly + 12
-            end
-            return ly
-        end
-        -- Calibration: jets were sitting too far FORWARD (toward the bow/left),
-        -- so shift the whole plot aft.  Tunable in metres — raise to push further
-        -- aft (right), lower toward 0 to move forward (left).
-        local DECK_AFT_OFFSET = 35
+        -- Deck spots: blip + number over the deck picture (bow LEFT, starboard
+        -- TOP; mapping is deckXY() above).  beta69: a number always sits right
+        -- against its own blip.  It tries eight places round the blip and takes
+        -- the first that covers no other blip and no other number (else the one
+        -- that covers least).  The old rule slid a number down 12 px at a time,
+        -- up to 72 px, which left it beside the waist cats with no jet near it.
+        local pts = {}
         for i = 1, 16 do
             local r = rows[i]
             if r then
-                local a = r.along - DECK_AFT_OFFSET
-                if a >  160 then a =  160 elseif a < -190 then a = -190 end
-                local cc = r.across
-                if cc >  45 then cc =  45 elseif cc < -45 then cc = -45 end
-                local dxp = math.floor(40 + (160 - a) / 350 * 460)
-                local dyp = math.floor(68 + (45 - cc) / 90  * 92)
-                setBounds('dbDot' .. i, dxp - 3, dyp - 3, 6, 6)
-                local lx = dxp + 7
-                local ly = dfreeY(lx, dyp - 6)
-                table.insert(dplaced, { x = lx, y = ly })
-                setText('spotDb' .. i, r.modex:sub(1, 8))
-                setBounds('spotDb' .. i, lx, ly, 56, 13)
+                local dxp, dyp = deckXY(r.along, r.across)
+                pts[i] = { x = dxp, y = dyp, text = r.modex:sub(1, 8) }
+            end
+        end
+        local boxes = {}                                   -- numbers already placed
+        local function overlap(x, y, w, h, bx, by, bw, bh)
+            return x < bx + bw and bx < x + w and y < by + bh and by < y + h
+        end
+        local function cost(x, y, w, h, own)
+            local n = 0
+            for j, q in base.pairs(pts) do
+                if j ~= own and overlap(x, y, w, h, q.x - 4, q.y - 4, 8, 8) then n = n + 2 end
+            end
+            for _, bx in base.ipairs(boxes) do
+                if overlap(x, y, w, h, bx[1], bx[2], bx[3], bx[4]) then n = n + 3 end
+            end
+            if x < DECK_IMG_X or x + w > DECK_IMG_X + 520 or y < DECK_IMG_Y or y + h > DECK_IMG_Y + 139 then n = n + 1 end
+            return n
+        end
+        for i = 1, 16 do
+            local q = pts[i]
+            if q then
+                local w, h = #q.text * 8 + 4, 13
+                local cand = {
+                    { q.x + 6,           q.y - 6  },   -- right
+                    { q.x - 6 - w,       q.y - 6  },   -- left
+                    { q.x - math.floor(w / 2), q.y - 18 },  -- above
+                    { q.x - math.floor(w / 2), q.y + 6  },  -- below
+                    { q.x + 5,           q.y - 17 },   -- upper right
+                    { q.x + 5,           q.y + 5  },   -- lower right
+                    { q.x - 5 - w,       q.y - 17 },   -- upper left
+                    { q.x - 5 - w,       q.y + 5  },   -- lower left
+                }
+                local best, bestCost = cand[1], 1e9
+                for _, c in base.ipairs(cand) do
+                    local n = cost(c[1], c[2], w, h, i)
+                    if n < bestCost then best, bestCost = c, n end
+                    if n == 0 then break end
+                end
+                boxes[#boxes + 1] = { best[1], best[2], w, h }
+                setBounds('dbDot' .. i, q.x - 3, q.y - 3, 6, 6)
+                setText('spotDb' .. i, q.text)
+                setBounds('spotDb' .. i, best[1], best[2], w, h)
             else
                 setBounds('dbDot' .. i, -300, -300, 6, 6)
                 setText('spotDb' .. i, '')
@@ -2989,19 +4208,19 @@ return 'ERR|' .. tostring(resE)
         end
     end
 
-    -- ─── LSO lights (WAVE OFF + CUT latch lit for ~5s after press) ───────
-    local lightActiveUntil = { btnWaveOff = 0, btnCut = 0 }
+    -- ─── LSO lights: each button stays lit as long as its light shows ─────
+    --   WAVE OFF 5 s, ROGER BALL steady 3 s, ADD POWER a 1 s flash.
+    local LIGHT_SECS = { btnWaveOff = 5, btnRogerBall = 3, btnAddPower = 1 }
+    local lightActiveUntil = { btnWaveOff = 0, btnRogerBall = 0, btnAddPower = 0 }
     local function setLightLit(btnName, lit)
         local w = carrier.window and carrier.window[btnName]
         if not w then return end
-        if lit then
-            base.pcall(function() w:setSkin(LED_SKIN_LIT) end)
-        else
-            base.pcall(function() w:setSkin({ params = { name = 'buttonSkin' } }) end)
-        end
+        local off, on = FLAT.wave, FLAT.waveLit
+        if btnName ~= 'btnWaveOff' then off, on = FLAT.cut, FLAT.cutLit end
+        base.pcall(function() w:setSkin(lit and on or off) end)
     end
     local function pulseLight(btnName)
-        lightActiveUntil[btnName] = (DCS.getRealTime() or 0) + 5
+        lightActiveUntil[btnName] = (DCS.getRealTime() or 0) + (LIGHT_SECS[btnName] or 3)
         setLightLit(btnName, true)
     end
     local function updateLights()
@@ -3018,6 +4237,11 @@ return 'ERR|' .. tostring(resE)
 
     -- ------------------------------------------------ bridge-present probe ---
     local function setStatus(text)
+        -- keep a message on screen for a few seconds (the Olympus watchdog
+        -- used to blank the line every second, wiping button feedback)
+        if text and text ~= '' then
+            base.pcall(function() carrier.statusHold = (DCS.getRealTime() or 0) + 6 end)
+        end
         if carrier.window and carrier.window.lblStatus then
             base.pcall(function() carrier.window.lblStatus:setText(text) end)
         end
@@ -3031,6 +4255,7 @@ return 'ERR|' .. tostring(resE)
             return net.dostring_in('server', code)
         end)
         local function setNvgStateText(t)
+            if carrier.nvgPatch == false then t = NVG_MISSING_TEXT end
             if carrier.window and carrier.window.lblNvgState then
                 base.pcall(function() carrier.window.lblNvgState:setText(t) end)
             end
@@ -3045,10 +4270,387 @@ return 'ERR|' .. tostring(resE)
             -- v1.3-beta29: radar/roster data comes from the mission query and
             -- works unpatched.  Only the BUTTONS (beacons/wind/lights/
             -- broadcasts) need the embedded bridge.
-            setStatus('Mission NOT PATCHED — control buttons will not respond.\n' ..
-                     'Displays still work. Patch the .miz to enable buttons.')
-            setNvgStateText('Mission not patched (displays OK, buttons dead)')
+            setStatus('No CarrierGUI bridge in this mission — control buttons use the\n' ..
+                     "server's own F10 menu where it has a matching command.")
+            setNvgStateText('No bridge - buttons use the server F10 menu')
             logInfo('bridge probe: missing (result=' .. tostring(result) .. ')')
+        end
+    end
+
+
+    -- =====================================================================
+    -- F10 MENU DRIVER — carrier buttons on servers we do not administer.
+    -- The control buttons normally set user flags for our mission bridge.  On
+    -- someone else's server there is no bridge, but the server's own carrier
+    -- script usually offers the same actions on its F10 "Other" radio menu.
+    -- That menu lives client-side in Scripts/UI/RadioCommandDialogPanel, in a Lua
+    -- state this hook cannot reach (probed in beta61-63: not in the hook state,
+    -- not through net.dostring_in).  F10Bridge\Enable-F10Bridge.ps1 appends a
+    -- small bridge to that script; we talk to it through files in Saved Games:
+    --   carriergui_f10menu.txt  bridge -> us   heartbeat line + one leaf path per line
+    --   carriergui_f10cmd.txt   us -> bridge   "<id>\n<leaf path>"
+    --   carriergui_f10ack.txt   bridge -> us   "<id>\n<ok|notfound|refused|error ...>"
+    -- A button "presses" the leaf whose path matches it by WORDS, never by
+    -- position, and only on exactly ONE match, so an ambiguous menu does
+    -- nothing but report.
+    -- =====================================================================
+    local f10 = { leaves = {}, sig = '', alive = false, seen = false, pending = nil, seq = 0, boot = nil, stats = '' }
+    local F10_MENU, F10_CMD, F10_ACK = 'carriergui_f10menu.txt', 'carriergui_f10cmd.txt', 'carriergui_f10ack.txt'
+    local F10_BOOT = 'carriergui_f10boot.txt'
+    local F10_LOADED = os.time()          -- anything the bridge wrote before this is from an earlier DCS run
+
+    -- The bridge's own report of what it found in the game's Lua state.  Copied
+    -- into dcs.log whenever it changes, so one log tells the whole story.
+    -- Returns 'none' (never started this run) or 'started'.
+    local function f10Boot()
+        local text
+        base.pcall(function()
+            local f = io.open(lfs.writedir() .. F10_BOOT, 'r')
+            if not f then return end
+            text = f:read('*a')
+            f:close()
+        end)
+        local stamp = text and tonumber(text:match('^CARRIERGUI_F10_BOOT %S+ (%d+)'))
+        if not stamp or stamp < F10_LOADED - 600 then return 'none' end
+        if text ~= f10.boot then
+            f10.boot = text
+            for line in text:gmatch('[^\r\n]+') do logInfo('F10 bridge report: ' .. line) end
+        end
+        return 'started'
+    end
+
+    -- lower-case, punctuation to spaces, padded: " turn into wind 30 minutes "
+    local function f10Norm(s)
+        s = tostring(s or ''):lower():gsub('[^%w]+', ' ')
+        return ' ' .. s .. ' '
+    end
+
+    -- The bridge rewrites the menu file about once a second.  A stamp older
+    -- than 6 s means it is not running: not installed, or no mission loaded.
+    local function f10Scan()
+        local f = io.open(lfs.writedir() .. F10_MENU, 'r')
+        if not f then return nil end
+        local head = f:read('*l') or ''
+        local stamp = tonumber(head:match('^CARRIERGUI_F10 (%d+)'))
+        if not stamp or math.abs(os.time() - stamp) > 6 then f:close() return nil end
+        f10.stats = head:match('^CARRIERGUI_F10 %d+ %d+ (.+)$') or ''
+        local leaves = {}
+        for line in f:lines() do
+            line = line:gsub('[\r\n]+$', '')
+            if line ~= '' then leaves[#leaves + 1] = { path = line, norm = f10Norm(line) } end
+        end
+        f:close()
+        table.sort(leaves, function(a, b) return a.path < b.path end)
+        return leaves
+    end
+
+    local function f10Say(text)
+        logInfo(text)
+        setStatus(text)
+    end
+
+    -- called at 1 Hz: bridge heartbeat, menu changes, result of the last press
+    local function f10Tick(now)
+        local leaves = f10Scan()
+        local alive = (leaves ~= nil)
+        local boot = f10Boot()
+        if alive ~= f10.alive or not f10.seen or boot ~= f10.bootState then
+            f10.seen, f10.alive, f10.bootState = true, alive, boot
+            if alive then logInfo('F10 bridge: alive (' .. f10.stats .. ')')
+            elseif boot == 'started' then logInfo('F10 bridge: installed and started, but not running right now')
+            else logInfo('F10 bridge: not started in this DCS run (Enable-F10Bridge not installed?)') end
+        end
+        if leaves then
+            local names = {}
+            for i, l in base.ipairs(leaves) do names[i] = l.path end
+            local sig = table.concat(names, '\n')
+            f10.leaves = leaves
+            if sig ~= f10.sig then
+                f10.sig = sig
+                logInfo('F10 menu: ' .. #leaves .. ' commands')
+                for i = 1, math.min(#leaves, 80) do logInfo('  F10: ' .. leaves[i].path) end
+            end
+        end
+        local p = f10.pending
+        if p then
+            local id, res
+            base.pcall(function()
+                local f = io.open(lfs.writedir() .. F10_ACK, 'r')
+                if not f then return end
+                id, res = f:read('*l'), f:read('*l')
+                f:close()
+            end)
+            if id == p.id then
+                f10.pending = nil
+                if res == 'ok' then f10Say('F10 > ' .. p.path .. '  (pressed)')
+                else f10Say(p.label .. ': F10 press failed - ' .. tostring(res)) end
+            elseif os.time() - p.t > 4 then
+                f10.pending = nil
+                f10Say(p.label .. ': no answer from the F10 bridge')
+            end
+        end
+    end
+
+    -- flag -> what the leaf's path must say.  Each inner list is alternatives
+    -- (whole words / phrases); every list must hit.  `no` words must not appear.
+    local ON  = { 'on', 'enable', 'activate', 'start' }
+    local OFF = { 'off', 'disable', 'deactivate', 'stop' }
+    local WIND = { 'wind', 'recovery', 'cyclic' }
+    local F10_MAP = {
+        [1]   = { 'TACAN OFF',  { { 'tacan' }, OFF } },
+        [2]   = { 'TACAN ON',   { { 'tacan' }, ON }, no = OFF },
+        [3]   = { 'ICLS OFF',   { { 'icls' }, OFF } },
+        [4]   = { 'ICLS ON',    { { 'icls' }, ON }, no = OFF },
+        [5]   = { 'LINK4 OFF',  { { 'link4', 'link 4' }, OFF } },
+        [6]   = { 'LINK4 ON',   { { 'link4', 'link 4' }, ON }, no = OFF },
+        [7]   = { 'ACLS OFF',   { { 'acls' }, OFF } },
+        [8]   = { 'ACLS ON',    { { 'acls' }, ON }, no = OFF },
+        [10]  = { 'LIGHTS OFF',      { { 'lights', 'light', 'lighting' }, { 'off' } } },
+        [11]  = { 'LIGHTS AUTO',     { { 'lights', 'light', 'lighting' }, { 'auto' } } },
+        [12]  = { 'LIGHTS NAV',      { { 'lights', 'light', 'lighting' }, { 'nav', 'navigation' } } },
+        [13]  = { 'LIGHTS LAUNCH',   { { 'lights', 'light', 'lighting' }, { 'launch' } } },
+        [14]  = { 'LIGHTS RECOVERY', { { 'lights', 'light', 'lighting' }, { 'recovery', 'recover' } } },
+        [100] = { 'WIND STOP', { WIND, { 'stop', 'cancel', 'resume', 'end' } } },
+        [101] = { 'WIND 30M',  { WIND, { '30', '30m', '30min' } } },
+        [102] = { 'WIND 60M',  { WIND, { '60', '60m', '60min', '1h', '1 hour', '1 hr' } } },
+        [103] = { 'WIND 90M',  { WIND, { '90', '90m', '90min' } } },
+        [104] = { 'WIND 2H',   { WIND, { '120', '2h', '2 hours', '2 hrs', '2 hr' } } },
+        [105] = { 'WIND 4H',   { WIND, { '240', '4h', '4 hours', '4 hrs', '4 hr' } } },
+        [106] = { 'WIND 8H',   { WIND, { '480', '8h', '8 hours', '8 hrs', '8 hr' } } },
+        [202] = { 'CASE I',    { { 'case i', 'case 1' } } },
+        [203] = { 'CASE II',   { { 'case ii', 'case 2' } } },
+        [204] = { 'CASE III',  { { 'case iii', 'case 3' } } },
+    }
+
+    local function f10Matches(flagNum)
+        local m = F10_MAP[flagNum]
+        local hits = {}
+        if not m then return hits, nil end
+        for _, l in base.ipairs(f10.leaves) do
+            local good = true
+            for _, alts in base.ipairs(m[2]) do
+                local any = false
+                for _, w in base.ipairs(alts) do
+                    if l.norm:find(' ' .. w .. ' ', 1, true) then any = true break end
+                end
+                if not any then good = false break end
+            end
+            if good and m.no then
+                for _, w in base.ipairs(m.no) do
+                    if l.norm:find(' ' .. w .. ' ', 1, true) then good = false break end
+                end
+            end
+            if good then hits[#hits + 1] = l end
+        end
+        return hits, m[1]
+    end
+
+    -- more than one hit: keep the ones that name the carrier we are tracking
+    local function f10Narrow(hits)
+        local name = carrier.callsign
+        if #hits < 2 or base.type(name) ~= 'string' or name == '' then return hits end
+        local want, out = f10Norm(name), {}
+        for _, l in base.ipairs(hits) do
+            if l.norm:find(want, 1, true) then out[#out + 1] = l end
+        end
+        return (#out > 0) and out or hits
+    end
+
+    f10Fallback = function(flagNum)
+        if carrier.bridgeStatus ~= 'missing' then return false end   -- our bridge handles it
+        local label = (F10_MAP[flagNum] and F10_MAP[flagNum][1]) or ('flag ' .. tostring(flagNum))
+        local fresh = f10Scan()
+        if not fresh then
+            if f10Boot() == 'started' then
+                f10Say(label .. ': F10 bridge is installed but not running (sit in an aircraft; see dcs.log)')
+            else
+                f10Say(label .. ': needs the F10 bridge on this server (run Enable-F10Bridge, restart DCS)')
+            end
+            return false
+        end
+        f10.leaves = fresh
+        if #f10.leaves == 0 then
+            f10Say(label .. ': this server has no F10 menu commands (are you in an aircraft?)')
+            return true, false
+        end
+        local hits = f10Narrow((f10Matches(flagNum)))
+        if #hits == 0 then
+            f10Say(label .. ': no matching F10 command on this server')
+            return true, false
+        end
+        if #hits > 1 then
+            f10Say(label .. ': ' .. #hits .. ' F10 commands match - not guessing (see dcs.log)')
+            for _, l in base.ipairs(hits) do logInfo('  F10 candidate: ' .. l.path) end
+            return true, false
+        end
+        local l = hits[1]
+        f10.seq = f10.seq + 1
+        local id = os.time() .. '-' .. f10.seq
+        local ok = base.pcall(function()
+            local f = base.assert(io.open(lfs.writedir() .. F10_CMD, 'w'))
+            f:write(id .. '\n' .. l.path .. '\n')
+            f:close()
+        end)
+        if ok then
+            f10.pending = { id = id, label = label, path = l.path, t = os.time() }
+            f10Say('F10 > ' .. l.path)
+        else
+            f10Say(label .. ': could not write the F10 command file')
+        end
+        return true, ok
+    end
+    bridgeMissing = function() return carrier.bridgeStatus == 'missing' end
+
+    -- ---------------------------------------- server command channel (chat) ---
+    -- A server with Server\carrier-gui-server.lua announces itself to each
+    -- player with a private chat line "[CarrierGUI] server bridge v1 ready".
+    -- From then on a button press is sent as the chat line "#cg flag <n>",
+    -- which that hook removes from the chat, runs, and answers privately.
+    -- We never send "#cg" lines to a server that has not announced itself:
+    -- there they would show up as ordinary chat.
+    local chat = { ok = false, pending = nil, seq = os.time() % 100000 }
+    local CHAT_TAG = '[CarrierGUI] '
+
+    local function chatLabel(n)
+        n = tonumber(n)
+        return (n and F10_MAP[n] and F10_MAP[n][1]) or ('command ' .. tostring(n))
+    end
+
+    local function chatFromServer(from)
+        local ok, sid = base.pcall(function() return net.get_server_id() end)
+        if not ok or sid == nil then return true end     -- cannot tell: accept
+        return from == sid
+    end
+
+    local function chatMessage(message, from)
+        if base.type(message) ~= 'string' or message:sub(1, #CHAT_TAG) ~= CHAT_TAG then return end
+        if not chatFromServer(from) then return end      -- another player typing our tag
+        local body = message:sub(#CHAT_TAG + 1)
+        local v, b = body:match('^server bridge v(%d+) ready bridge=(%d)')
+        if v then
+            if not chat.ok then logInfo('server command channel: available (v' .. v .. ', mission bridge ' .. (b == '1' and 'loaded' or 'NOT loaded') .. ')') end
+            chat.ok, chat.bridge, chat.ver = true, (b == '1'), tonumber(v) or 0
+            -- server v4 passes on the game's own LSO result (grade and WIRE)
+            -- to panels that ask for it
+            if chat.ver >= 4 and not chat.sub then
+                chat.sub = true
+                chat.seq = chat.seq + 1
+                base.pcall(function() net.send_chat_to('#cg sub 1 ' .. tostring(chat.seq), net.get_server_id()) end)
+            end
+            return
+        end
+        if body:match('^ok sub') then
+            if not carrier.lsoGameOn then logInfo('game LSO results: this server sends them (wire comes from the game)') end
+            carrier.lsoGameOn = true
+            return
+        end
+        local lm, lw, lt = body:match('^lso (%S+) (%d) ?(.*)$')
+        if lm then
+            if carrier.lsoGameResult then base.pcall(carrier.lsoGameResult, lm, lw, lt) end
+            return
+        end
+        -- server v3: a second answer for deck lights, once the mission has had
+        -- time to act on the command
+        local ln, lres = body:match('^lights (%d+) (%a+)')
+        if ln then
+            local text = chatLabel(ln) .. ((lres == 'applied')
+                and ': set by the mission'
+                or  ': NOT set - this mission has no deck-light triggers (run Patch Mission on it)')
+            logInfo(text); setStatus(text)
+            return
+        end
+        local okN = body:match('^ok (%d+)')
+        if okN then
+            if chat.pending and chat.pending.n == tonumber(okN) then chat.pending = nil end
+            local text = chatLabel(okN) .. ((chat.bridge == false)
+                and ': flag set, but the mission bridge is NOT loaded on the server'
+                or ': done by the server')
+            local fn = tonumber(okN)
+            if fn and fn >= 10 and fn <= 14 and chat.bridge ~= false then
+                text = chatLabel(okN) .. (((chat.ver or 0) >= 3)
+                    and ': sent, checking that the mission took it...'
+                    or  ': sent (deck lights only work in a patched mission)')
+            end
+            logInfo(text); setStatus(text)
+            return
+        end
+        local err = body:match('^err (.+)$')
+        if err then
+            chat.pending = nil
+            local text = 'server refused: ' .. err
+            logInfo(text); setStatus(text)
+        end
+    end
+
+    -- 'direct' = a message addressed to the server alone (no other player sees
+    -- it); 'team' = a coalition chat line, the fallback.
+    local function chatSend(line, how)
+        if how == 'direct' then
+            return base.pcall(function() net.send_chat_to(line, net.get_server_id()) end)
+        end
+        return base.pcall(function() net.send_chat(line, false) end)
+    end
+
+    chatFallback = function(flagNum)
+        if not chat.ok or carrier.bridgeStatus == 'ok' then return false end   -- 'ok' = we host the mission ourselves
+        -- the trailing number lets the server drop a command it gets twice
+        chat.seq = chat.seq + 1
+        local line = '#cg flag ' .. tostring(flagNum) .. ' ' .. tostring(chat.seq)
+        -- note the request before sending: the answer may arrive at once
+        chat.pending = { n = flagNum, t = os.time(), line = line, tries = 1 }
+        local text = chatLabel(flagNum) .. ': sent to the server...'
+        logInfo(text); setStatus(text)
+        local sent = chatSend(line, 'direct')
+        if not sent then
+            chat.pending.tries = 2
+            sent = chatSend(line, 'team')
+        end
+        if not sent then chat.pending = nil return false end
+        return true
+    end
+
+    -- 1 Hz: a server that stops answering loses the channel (so nothing more
+    -- is typed into its chat) until it announces itself again
+    local function chatTick()
+        local p = chat.pending
+        if p and p.tries == 1 and os.time() - p.t >= 2 then
+            p.tries = 2
+            logInfo(chatLabel(p.n) .. ': no answer to the direct message - trying team chat')
+            chatSend(p.line, 'team')
+        end
+        if p and os.time() - p.t > 5 then
+            chat.pending, chat.ok = nil, false
+            local text = chatLabel(p.n) .. ': the server did not answer - command channel dropped'
+            logInfo(text); setStatus(text)
+        end
+    end
+
+    local function chatReset()
+        chat.ok, chat.pending, chat.bridge = false, nil, nil
+        chat.sub, carrier.lsoGameOn = nil, false
+    end
+
+    -- Window caption = live title strip (beta62): ship, BRC, speed, data source.
+    local function updateTitle()
+        if not carrier.window then return end
+        local parts = { 'CARRIERGUI' }
+        if carrier.loggedIn then
+            if carrier.callsign and tostring(carrier.callsign) ~= '' then
+                parts[#parts + 1] = tostring(carrier.callsign)
+            end
+            if carrier.shipHdg and carrier.mag then
+                parts[#parts + 1] = string.format('BRC %03d', carrier.mag(carrier.shipHdg))
+            end
+            if carrier.shipSpd then
+                parts[#parts + 1] = string.format('%d KTS', math.floor(carrier.shipSpd + 0.5))
+            end
+            parts[#parts + 1] = relayMode() and 'RELAY'
+                or (carrier.dataMode == 'olympus' and 'OLYMPUS' or 'LOCAL')
+        end
+        local t = table.concat(parts, '  ·  ')
+        if t ~= carrier._title then
+            carrier._title = t
+            base.pcall(function() carrier.window:setText(t) end)
         end
     end
 
@@ -3064,16 +4666,63 @@ return 'ERR|' .. tostring(resE)
         -- on press; Statics (e.g. table cells) only ever emit mouse events, and
         -- some widgets lack one method entirely.  pcall so a missing/!throwing
         -- method on one widget can't abort the rest of createWindow.
+        -- beta64: a Button raises BOTH (mouse-down on press, change on release),
+        -- which ran every command twice.  Once a widget has shown it raises
+        -- "change", only that counts; the mouse-down that came first is paired
+        -- with it and swallowed.  Statics never raise "change", so for them
+        -- every mouse-down fires.
+        local isBtn, downFired = false, false
         if btn.addChangeCallback then
-            base.pcall(function() btn:addChangeCallback(function(self) fn() end) end)
+            base.pcall(function() btn:addChangeCallback(function(self)
+                isBtn = true
+                if downFired then downFired = false return end
+                fn()
+            end) end)
         end
         if btn.addMouseDownCallback then
-            base.pcall(function() btn:addMouseDownCallback(function() fn() end) end)
+            base.pcall(function() btn:addMouseDownCallback(function()
+                if isBtn then return end
+                downFired = true
+                fn()
+            end) end)
         end
     end
 
     local function wireButton(name, flagNum)
-        wireClick(name, function() fireFlag(flagNum) end)
+        wireClick(name, function()
+            local sent = fireFlag(flagNum)
+            local e = SYS_FLAGS[flagNum]
+            if sent and e then
+                carrier.sys = carrier.sys or {}
+                carrier.sys[e[1]] = flagNum
+                base.pcall(paintSys)
+            end
+        end)
+    end
+
+    -- BEACON RESTART (beta69): the off command, two seconds, the on command.
+    -- Two ordinary commands, so it works with every server-side version and
+    -- through every path fireFlag has.  A second press mid-restart is ignored.
+    carrier.restartBeacon = function(key)
+        local r = SYS_LED[key]
+        carrier.restart = carrier.restart or {}
+        if not r or carrier.restart[key] then return end
+        if not fireFlag(r[1]) then return end          -- fireFlag has already said why
+        carrier.restart[key] = (DCS.getRealTime() or 0) + 2.0
+        logInfo(r[3] .. ' restart: off, back on in 2 s')
+        base.pcall(paintSys)
+    end
+    carrier.restartTick = function()
+        if not carrier.restart then return end
+        local now = DCS.getRealTime() or 0
+        for key, at in base.pairs(carrier.restart) do
+            if now >= at then
+                carrier.restart[key] = nil
+                local sent = fireFlag(SYS_LED[key][2])
+                logInfo(SYS_LED[key][3] .. ' restart: ' .. (sent and 'on again' or 'the ON command was NOT sent - press RESTART again'))
+                base.pcall(paintSys)
+            end
+        end
     end
 
     local respawnWindow   -- forward-declared: button callbacks inside
@@ -3087,7 +4736,7 @@ return 'ERR|' .. tostring(resE)
         local nowD = DCS.getRealTime() or 0
         if nowD - (carrier._lastScaleKey or -9) < 0.6 then return end
         carrier._lastScaleKey = nowD
-        local cur = math.floor((carrier._pendingScale or carrier.uiScale or 1) * 100 + 0.5)
+        local cur = math.floor((carrier._pendingScale or (carrier.web and carrier.web.webScale) or carrier.uiScale or 1) * 100 + 0.5)
         local idx = 2
         for i, v in base.ipairs(SCALE_STEPS) do if v == cur then idx = i end end
         idx = idx + dir
@@ -3108,14 +4757,67 @@ return 'ERR|' .. tostring(resE)
         if patched and respawnWindow then respawnWindow() end
     end
 
+    -- ── v2.0 CHROMIUM PANEL ──────────────────────────────────────────────
+    -- The same panel, drawn by the browser DCS has built in (the one "Start
+    -- Here" uses).  The page and its Lua side live in Saved Games\DCS\
+    -- CarrierGUI\web\ (not here: every .lua in Scripts\Hooks runs as a hook).
+    -- carrier.window becomes a stand-in dialog with the same widget names, so
+    -- everything below works unchanged.  "classic" in carriergui_ui.txt, a
+    -- missing web folder, or a page that does not answer = the old panel.
+    carrier.webDir = lfs.writedir() .. 'CarrierGUI\\web\\'
+    carrier.webWanted = function()
+        if carrier.webFailed then return false end
+        local f = io.open(carrier.webDir .. 'carriergui-web.lua', 'rb')
+        if not f then return false end
+        f:close()
+        local mode = ''
+        local g = io.open(lfs.writedir() .. 'carriergui_ui.txt', 'r')
+        if g then mode = string.lower(g:read('*a') or ''); g:close() end
+        return not mode:find('classic', 1, true)
+    end
+    carrier.webOpen = function(dlgPath)
+        local okW, webOrErr = base.pcall(function()
+            local mod = base.dofile(carrier.webDir .. 'carriergui-web.lua')
+            local okS, socket = base.pcall(require, 'socket')
+            local web = mod.new({ dlgPath = dlgPath, webDir = carrier.webDir, DCS = DCS,
+                Window = require('Window'), WebViewWidget = require('WebViewWidget'),
+                socket = okS and socket or nil, log = logInfo, logErr = logErr,
+                scale = readDlgScale() or 1, port = 47400, timeout = 10 })
+            web.x, web.y = carrier.showX, carrier.showY
+            web:openWindow()
+            return web
+        end)
+        if not okW then
+            logErr('web panel could not start, using the classic panel: ' .. tostring(webOrErr))
+            carrier.webFailed = true
+            return nil
+        end
+        carrier.web = webOrErr
+        logInfo('web panel ' .. tostring(webOrErr.VERSION) .. ': window open, waiting for the page')
+        return webOrErr
+    end
+
     local function createWindow()
         -- re-read the dlg's baked scale each spawn — a LIVE RESCALE patches the
         -- line then re-spawns, so this is where the new size takes effect
         UI_SCALE = readDlgScale() or 1.0
         carrier.uiScale = UI_SCALE
         rebuildRowSkins()   -- row-skin fonts track the scale; red-cache reset
+        rebuildFlatSkins()  -- flat button skins track the scale too
+        carrier._title = nil
         local dlgPath = lfs.writedir() .. 'Scripts/Hooks/carrier-gui.dlg'
         local ok, winOrErr = base.pcall(function()
+            if carrier.webWanted() then
+                local web = carrier.webOpen(dlgPath)
+                if web then
+                    -- the page scales the whole panel itself: build it at 100 %
+                    UI_SCALE = 1.0
+                    carrier.uiScale = 1.0
+                    rebuildRowSkins()
+                    rebuildFlatSkins()
+                    return web.dialog
+                end
+            end
             return DialogLoader.spawnDialogFromFile(dlgPath)
         end)
         if not ok or not winOrErr then
@@ -3152,12 +4854,27 @@ return 'ERR|' .. tostring(resE)
         for name, flag in base.pairs(BUTTON_FLAGS) do
             wireButton(name, flag)
         end
+        for key in base.pairs(SYS_LED) do
+            wireClick('btn' .. key .. 'Restart', function() carrier.restartBeacon(key) end)
+        end
 
         -- tab buttons (4 tabs; CARRIER removed in beta44)
         wireClick('btnTabMarshall', function() showTab('marshall') end)
+        wireClick('btnTabStack', function() showTab('stack') end)
         wireClick('btnTabTower',    function() showTab('tower')    end)
         wireClick('btnTabLso',      function() showTab('lso')      end)
         wireClick('btnTabDeckboss', function() showTab('deckboss') end)
+        -- CASE III: click a jet's label or NEXT / UPCOMING row on the LSO tab to
+        -- swap it between Approach Alpha and Bravo
+        for i = 1, 8 do
+            wireClick('acftPat' .. i, function()
+                if carrier.recoveryCase == 'III' and carrier.l3Mx then carrier.apchSwap(carrier.l3Mx[i]) end
+            end)
+        end
+        for i = 1, 4 do
+            wireClick('lsoR' .. i .. 'M', function() carrier.apchSwap(carrier.lsoSeqMx and carrier.lsoSeqMx[i]) end)
+            wireClick('lsoR' .. i .. 'P', function() carrier.apchSwap(carrier.lsoSeqMx and carrier.lsoSeqMx[i]) end)
+        end
 
         -- ── LOGIN (beta50): Olympus is the front door ─────────────────────
         local function loginField(name, fallback)
@@ -3260,8 +4977,14 @@ return 'ERR|' .. tostring(resE)
             if pct > 100 then pct = 100 end
             -- snap to 10% steps
             pct = math.floor(pct / 10 + 0.5) * 10
+            -- Lua patch without the shader patch: no gain, just the stock green
+            -- feed (100) or the raw feed (0)
+            if carrier.nvgPatch == 'onoff' then
+                if pct > carrier.nvgGain then pct = 100 elseif pct < carrier.nvgGain then pct = 0 end
+            end
             if pct == carrier.nvgGain then return end
             carrier.nvgGain = pct
+            if pct > 0 then carrier.nvgLast = pct end
             writeNvgState()
             updateNvgDisplay()
             logInfo('NVG gain -> ' .. pct .. '%')
@@ -3327,17 +5050,20 @@ return 'ERR|' .. tostring(resE)
         -- PLATCameraUI keeps reading consistent state, but no per-tab
         -- controls drive them.
 
-        -- RESET CAM — one-click revert to vanilla DCS PLAT.
-        --   NVG  -> 0% (alpha=0 -> shader lerps to raw texture)
-        --   ZOOM -> DEFAULT (fov=0 -> patched lua skips adjustGate,
-        --                    so DCS's own dynamic zoom resumes)
-        -- Foul deck + desired wire are operational settings and DON'T
-        -- get touched here — they're not "cam defaults".
-        wireClick('btnResetCam', function()
-            carrier.nvgGain  = 0
-            writeNvgState()
-            updateNvgDisplay()
-            logInfo('RESET CAM (NVG 0%)')
+        -- OFF / ON pair (replaces RESET CAM, which did the same as OFF).  ON
+        -- returns to the last gain used, 50% the first time.
+        local function nvgBlocked()
+            if carrier.nvgPatch ~= false then return false end
+            setStatus('PLAT NVG: patch not installed - close DCS and run LSO\\Enable-LsoTools.ps1')
+            return true
+        end
+        wireClick('btnNvgOff', function()
+            if nvgBlocked() then return end
+            setNvgGain(0)
+        end)
+        wireClick('btnNvgOn', function()
+            if nvgBlocked() then return end
+            if carrier.nvgGain <= 0 then setNvgGain(carrier.nvgLast or 50) end
         end)
 
         -- v1.3-beta29: WIRE / DECK / ZOOM were retired in beta4, but the hook
@@ -3350,25 +5076,32 @@ return 'ERR|' .. tostring(resE)
         base.pcall(function() base.os.remove(lfs.writedir() .. FOUL_FILE) end)
         base.pcall(function() base.os.remove(lfs.writedir() .. ZOOM_FILE) end)
 
-        -- v1.3: WAVE OFF + CUT light pulses (5s latched lit after press).
+        -- LSO light pulses (lit for LIGHT_SECS after press).
         -- These wireClick calls compose with the BUTTON_FLAGS auto-wiring
-        -- (which fires user-flags 210/211) — both callbacks run on press.
-        wireClick('btnWaveOff', function() pulseLight('btnWaveOff') end)
-        wireClick('btnCut',     function() pulseLight('btnCut')     end)
+        -- (which fires user-flags 210/211/216) — both callbacks run on press.
+        wireClick('btnWaveOff',   function() pulseLight('btnWaveOff')   end)
+        wireClick('btnRogerBall', function() pulseLight('btnRogerBall') end)
+        wireClick('btnAddPower',  function() pulseLight('btnAddPower')  end)
 
         -- v1.3: DECKBOSS conga-line toggle — draws the preferred taxi/respot
         -- flow over the deck image (view-only; no game-state writes).
-        wireClick('btnDbConga', function()
-            carrier.congaOn = not carrier.congaOn
-            if carrier.window.lblDbCongaState then
-                base.pcall(function()
-                    carrier.window.lblDbCongaState:setText(
-                        'CONGA LINE:  ' .. (carrier.congaOn and 'ON' or 'OFF'))
-                end)
-            end
+        local function setConga(on)
+            carrier.congaOn = on
             base.pcall(applyConga)
-            logInfo('conga toggle -> ' .. tostring(carrier.congaOn))
+            base.pcall(paintSys)
+            logInfo('conga -> ' .. tostring(carrier.congaOn))
+        end
+        wireClick('btnDbCongaOn',  function() setConga(true)  end)
+        -- beta69: click the LSO grades header to change the grading rule set
+        wireClick('lblEventsHdr', function()
+            local set = (LSO.rules() == 'HS') and 'SQN' or 'HS'
+            LSO.rules(set)
+            carrier.lsoTally = nil                       -- points differ between the sets: start the tally again
+            base.pcall(renderLsoGrades)
+            logInfo('auto-paddles rules -> ' .. LSO.NAME[set])
+            setStatus('LSO grading: ' .. LSO.NAME[set] .. ' rules (tally restarted)')
         end)
+        wireClick('btnDbCongaOff', function() setConga(false) end)
 
         -- BROADCAST MARSHAL STACK — lives on the CARRIER tab as of beta30.
         -- Count is taken live from the CCZ rather than a manual flight stepper.
@@ -3450,6 +5183,65 @@ return 'ERR|' .. tostring(resE)
         logInfo('radar image TGA ' .. (carrier.radarImgOk and 'found — overlay enabled' or 'not found — using dot rings'))
         logInfo('deck image TGA '  .. (carrier.deckImgOk  and 'found — overlay enabled' or 'not found — using hint'))
 
+        -- Fallback: the same TGAs ship next to this hook in Saved Games, where a
+        -- DCS update cannot delete them.  A `picture` skin element (unlike
+        -- bkg.file) can be pointed at a file at runtime — it is how the game
+        -- itself shows the PLAT feed and briefing images — so use those copies
+        -- whenever the install-folder copy is absent.
+        local function savedGamesPicture(widgetName, fileName)
+            local path = lfs.writedir() .. 'Scripts\\Hooks\\' .. fileName
+            local f = io.open(path, 'rb')
+            if not f then return false end
+            f:close()
+            local w = carrier.window and carrier.window[widgetName]
+            if not w then return false end
+            local ok, err = base.pcall(function()
+                local sk = w:getSkin()
+                sk.skinData.states.released[1].picture.file = path
+                w:setSkin(sk)
+            end)
+            if not ok then logErr(widgetName .. ' picture failed: ' .. tostring(err)) end
+            return ok
+        end
+        carrier.radarImgSG = (not carrier.radarImgOk) and savedGamesPicture('mScopeImgSG', 'radar_scope.tga')
+        carrier.deckImgSG  = (not carrier.deckImgOk)  and savedGamesPicture('dbImgSG',     'deck_overhead.tga')
+        if carrier.radarImgSG then logInfo('radar image: using the Saved Games copy') end
+        if carrier.deckImgSG  then logInfo('deck image: using the Saved Games copy')  end
+        -- beta68 drawn artwork, from the copies next to this hook
+        carrier.art = {}
+        do
+            local found, missing = {}, {}
+            for _, a in base.ipairs(carrier.artList) do
+                carrier.art[a.widget] = savedGamesPicture(a.widget, a.file) == true
+                table.insert(carrier.art[a.widget] and found or missing, a.file)
+            end
+            logInfo('artwork: ' .. #found .. ' of ' .. #carrier.artList .. ' pictures set'
+                    .. (#missing > 0 and ('; not found (old drawing stays): ' .. table.concat(missing, ', ')) or ''))
+        end
+
+        -- true = full gain dial, 'onoff' = Lua patch only (OFF/ON, no gain),
+        -- false = nothing installed, nil = could not read the DCS install
+        do
+            local pl, pf = lsoPatchInstalled()
+            if pl == false then carrier.nvgPatch = false
+            elseif pl == true and pf == true then carrier.nvgPatch = true
+            elseif pl == true and pf == false then carrier.nvgPatch = 'onoff'
+            else carrier.nvgPatch = nil end
+            logInfo('PLAT NVG patch: ' .. (carrier.nvgPatch == true and 'installed (gain dial)'
+                or carrier.nvgPatch == 'onoff' and 'Lua part only - OFF/ON works, no gain (shader patch not installed)'
+                or carrier.nvgPatch == false and 'NOT installed (NVG controls are dead until Enable-LsoTools is run)'
+                or 'unknown (could not read the DCS install)'))
+            if carrier.nvgPatch == 'onoff' then
+                if carrier.nvgGain > 0 and carrier.nvgGain < 100 then carrier.nvgGain = 100; base.pcall(writeNvgState) end
+                setText('lblNvgState', 'PLAT NVG: OFF / ON only (no shader patch)')
+            end
+            base.pcall(updateNvgDisplay)
+        end
+        if carrier.nvgPatch == false then
+            setText('lblNvgState', NVG_MISSING_TEXT)
+            base.pcall(updateNvgDisplay)
+        end
+
         -- beta50: LOGIN is the front door; prefill host/port from the last
         -- successful connect (password is never persisted to disk).  A live
         -- rescale keeps whatever was TYPED (incl. password) via _loginKeep.
@@ -3476,9 +5268,7 @@ return 'ERR|' .. tostring(resE)
         -- restore the working tab on a live-rescale respawn; fresh start = login
         showTab(carrier.tab or 'login')
         -- re-drive state the dlg defaults would otherwise contradict:
-        base.pcall(function()
-            setText('lblDbCongaState', 'CONGA LINE:  ' .. (carrier.congaOn and 'ON' or 'OFF'))
-        end)
+        base.pcall(paintSys)
         do  -- WAVE OFF / CUT still inside their 5 s latch: re-light on the new window
             local nowL = DCS.getRealTime() or 0
             for name, tUntil in base.pairs(lightActiveUntil) do
@@ -3503,6 +5293,11 @@ return 'ERR|' .. tostring(resE)
     -- `carrier`/CGOLY, not the window, so nothing disconnects.  The old window
     -- is orphaned (dxgui has no reliable destroy) — shrunk to 0x0, harmless.
     respawnWindow = function()
+        if carrier.web then                       -- web panel: only the window size changes
+            base.pcall(function() carrier.web:rescale(carrier._pendingScale or carrier.web.webScale or 1) end)
+            carrier._pendingScale = nil
+            return
+        end
         carrier._respawnShow = carrier.visible
         -- keep whatever the user typed on the login form across the respawn
         base.pcall(function()
@@ -3538,6 +5333,22 @@ return 'ERR|' .. tostring(resE)
         logInfo('live rescale: respawning window')
     end
 
+    -- the page never answered: take the web window down, build the classic one
+    carrier.webFallback = function()
+        local web = carrier.web
+        carrier.web, carrier.webFailed = nil, true
+        carrier._respawnShow = carrier.visible
+        if web then base.pcall(function() web:destroy() end) end
+        carrier.window, carrier.windowCreated, carrier.createAttempts = nil, false, 0
+        carrier._baseW, carrier._dragW, carrier._pendingScale = nil, nil, nil
+        carrier.nvgReapplied, carrier.nvgReapplyAt = nil, nil
+        if carrier.acftLerp then
+            for _, e in base.pairs(carrier.acftLerp) do e.lb, e.parked = nil, false end
+        end
+        carrier.bridgeProbeAt = (DCS.getRealTime() or 0) + 1
+        logErr('web panel: the page did not answer - using the classic panel (Logs\\cef_log.log may say why)')
+    end
+
     -- ------------------------------------------------ DCS hook callbacks ---
     local handler = {}
 
@@ -3557,16 +5368,22 @@ return 'ERR|' .. tostring(resE)
                 end
             end
         end
+        if carrier.web then
+            local okF, r = base.pcall(carrier.web.frame, carrier.web)
+            if not okF then logErr('web panel frame: ' .. tostring(r))
+            elseif r == 'failed' then base.pcall(carrier.webFallback) end
+        end
         if carrier.bridgeProbeAt and DCS.getRealTime() >= carrier.bridgeProbeAt then
             carrier.bridgeProbeAt = nil
             base.pcall(probeBridge)
         end
+        if carrier.restart and carrier.restartTick then base.pcall(carrier.restartTick) end
         -- ── kneeboard-style drag rescale ─────────────────────────────────
         -- Watch the frame size; once the user releases the drag (~0.6 s at a
         -- stable size different from the built size) snap the scale to the
         -- dragged WIDTH and rebuild the panel at it (live, no restart).
         if carrier.windowCreated and carrier.window and carrier.visible
-           and not carrier._noGetSize then
+           and not carrier._noGetSize and not carrier.web then
             local dnow = DCS.getRealTime() or 0
             local okS, gw = base.pcall(function() return carrier.window:getSize() end)
             if not okS or type(gw) ~= 'number' then
@@ -3647,8 +5464,14 @@ return 'ERR|' .. tostring(resE)
                         if st.ageSecs and st.ageSecs > 5 then
                             setText('lblStatus', string.format(
                                 'OLYMPUS: STALE %ds — reconnecting...', math.floor(st.ageSecs)))
-                        elseif st.ok then
-                            setText('lblStatus', '')
+                        elseif st.ok and (DCS.getRealTime() or 0) > (carrier.statusHold or 0) then
+                            if st.carrier == false then
+                                setText('lblStatus', string.format(
+                                    'OLYMPUS: no carrier in its picture (%d units) - it only sees its own server',
+                                    st.units or 0))
+                            else
+                                setText('lblStatus', '')
+                            end
                         end
                     end)
                 end
@@ -3673,6 +5496,9 @@ return 'ERR|' .. tostring(resE)
             -- when dataMode is nil (still on the login tab), which is exactly
             -- the case that produced a silent no-op on the first test run.
             base.pcall(pollElevatorArgs)
+            base.pcall(f10Tick, now)
+            base.pcall(chatTick)
+            base.pcall(updateTitle)
             base.pcall(runMissionQuery)
             base.pcall(readShipState)
             -- Olympus mode: backfill QNH/weather/wind from the client's own
@@ -3682,6 +5508,9 @@ return 'ERR|' .. tostring(resE)
             base.pcall(readStackState)
             base.pcall(readCczState)
             base.pcall(readPatternState)
+            base.pcall(carrier.readTowerScope)
+            base.pcall(carrier.readStackTab)
+            if carrier.apchCommit then base.pcall(carrier.apchCommit) end   -- after every reader has said who pushed
             base.pcall(readDeckState)
         end
         -- Every frame: decay WAVE OFF / CUT light timers (short-lived state)
@@ -3696,13 +5525,25 @@ return 'ERR|' .. tostring(resE)
     end
 
     function handler.onMissionLoadEnd()
+        carrier.apch, carrier.apchPend, carrier.apchLast = {}, {}, nil   -- Approach Alpha / Bravo start over
         -- Schedule a bridge probe ~5s after mission load. Bridge runs at
         -- TIME MORE 1 so it should have set its flag by then.
         carrier.bridgeProbeAt = DCS.getRealTime() + 5
         carrier.bridgeStatus  = '?'
+        f10.leaves, f10.sig, f10.seen, f10.pending = {}, '', false, nil
+        carrier.sys = {}               -- last-commanded lights/beacons are per mission
+        if carrier.windowCreated then base.pcall(paintSys) end
         if carrier.windowCreated then
             setStatus('Bridge: checking...')
         end
+    end
+
+    function handler.onChatMessage(message, from)
+        base.pcall(chatMessage, message, from)
+    end
+
+    function handler.onNetDisconnect()
+        base.pcall(chatReset)
     end
 
     function handler.onSimulationStop()
@@ -3715,7 +5556,7 @@ return 'ERR|' .. tostring(resE)
     end
 
     DCS.setUserCallbacks(handler)
-    logInfo('hook loaded (v1.3-beta60)')
+    logInfo('hook loaded (v2.0-alpha1, web panel or classic)')
 end
 
 local ok, err = pcall(load)

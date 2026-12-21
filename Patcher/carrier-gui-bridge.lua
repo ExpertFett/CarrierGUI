@@ -22,9 +22,26 @@
 --   (10..14 are handled by patcher-written inline triggers, not by us.)
 -- ============================================================================
 
+-- The server hook keeps this file in Scripts\Hooks, and the game runs every
+-- .lua there as a hook.  That Lua state has no mission API: do nothing there
+-- (it used to log "Failed to run ... attempt to index global 'timer'").
+if type(timer) ~= 'table' or type(trigger) ~= 'table' then
+    return
+end
+
 -- Idempotency guard (gotcha — re-running the load trigger must not double up).
 if _G.__CARRIER_GUI_BRIDGE_LOADED then
     return
+end
+-- The server hook injects this file with net.dostring_in and a patched mission
+-- loads it from a trigger.  Those two do not share _G (seen on a dedicated
+-- server: both copies started, two F10 menus), so also check the user flag,
+-- which is mission-wide.
+do
+    local ok, v = pcall(function() return trigger.misc.getUserFlag('carriergui_bridge_loaded') end)
+    if ok and (v == 1 or v == true) then
+        return
+    end
 end
 _G.__CARRIER_GUI_BRIDGE_LOADED = true
 
@@ -402,16 +419,74 @@ local function broadcastCharlie(carriers)
 end
 
 -- ============================================================================
--- LSO CALLS — pure on-screen broadcasts (no Supercarrier state changes)
+-- LSO LIGHTS — on-screen text for the jet in the groove only
+-- (no Supercarrier state changes; nobody else sees it)
 -- ============================================================================
-local function broadcastWaveOff()
-    trigger.action.outText(
-        '!!! WAVE OFF  WAVE OFF  WAVE OFF !!!\nGo around — do not land.', 12)
-    if env and env.info then env.info('[CarrierGUI] WAVE OFF') end
+local GROOVE_MAX_M    = 3000   -- along the landing line, aft of the ship (~1.6 nm)
+local GROOVE_MIN_M    = 100    -- closer than this it is over the deck
+local GROOVE_LINEUP_M = 450    -- either side of the landing line
+local GROOVE_HIGH_M   = 250    -- above the ship (~800 ft)
+
+-- The player jet in the groove: airborne, behind the ship on the landing line,
+-- low, nearest the ramp.  Returns unit, carrier unitName (or nil).
+local function findGrooveJet(carriers)
+    local best, bestDtg, bestShip
+    for _, c in ipairs(carriers) do
+        local ok = pcall(function()
+            local p  = c.unit:getPosition()
+            local cp = p.p
+            local h  = math.atan2(p.x.z, p.x.x)               -- true heading, rad (x north, z east)
+            local off = (CLASS_PARAMS[c.class] or {deckOffsetDeg = 0}).deckOffsetDeg
+            local ld = h + math.rad(off)                       -- landing direction (angled deck)
+            local ux, uz = math.cos(ld), math.sin(ld)
+            for _, side in pairs({coalition.side.BLUE, coalition.side.RED, coalition.side.NEUTRAL}) do
+                for _, u in pairs(coalition.getPlayers(side) or {}) do
+                    if u and u:isExist() and u:inAir() then
+                        local up = u:getPoint()
+                        local dx, dz = up.x - cp.x, up.z - cp.z
+                        local dtg = -(dx * ux + dz * uz)        -- distance still to go to the ship
+                        local lu  = math.abs(dx * uz - dz * ux) -- off the landing line
+                        local hgt = up.y - cp.y
+                        if dtg > GROOVE_MIN_M and dtg < GROOVE_MAX_M and lu < GROOVE_LINEUP_M
+                           and hgt < GROOVE_HIGH_M and (not bestDtg or dtg < bestDtg) then
+                            best, bestDtg, bestShip = u, dtg, c.unitName
+                        end
+                    end
+                end
+            end
+        end)
+        if not ok and env and env.info then env.info('[CarrierGUI] groove check failed on ' .. tostring(c.unitName)) end
+    end
+    return best, bestShip
 end
 
-local function broadcastCut()
-    trigger.action.outText('CUT — chop throttle, land NOW.', 10)
+-- Show text to the groove jet only.  No jet in the groove: nothing is shown.
+local function lsoLight(carriers, name, text, secs)
+    local u, ship = findGrooveJet(carriers)
+    if not u then
+        if env and env.info then env.info('[CarrierGUI] ' .. name .. ': no jet in the groove, nothing sent') end
+        return
+    end
+    local sent = pcall(function() trigger.action.outTextForUnit(u:getID(), text, secs) end)
+    if not sent then
+        sent = pcall(function() trigger.action.outTextForGroup(u:getGroup():getID(), text, secs) end)
+    end
+    if env and env.info then
+        env.info(string.format('[CarrierGUI] %s -> %s (%s)%s', name, tostring(u:getPlayerName() or u:getName()),
+            tostring(ship), sent and '' or ' FAILED'))
+    end
+end
+
+local function broadcastWaveOff(carriers)
+    lsoLight(carriers, 'WAVE OFF', '!!! WAVE OFF  WAVE OFF  WAVE OFF !!!\nGo around — do not land.', 12)
+end
+
+local function broadcastRogerBall(carriers)
+    lsoLight(carriers, 'ROGER BALL', 'ROGER BALL — the LSO has you. Fly the ball.', 3)
+end
+
+local function broadcastAddPower(carriers)
+    lsoLight(carriers, 'ADD POWER', 'POWER — add power now.', 2)
 end
 
 local function broadcastBingo()
@@ -680,6 +755,8 @@ end
 -- CASE I pattern point classifier — returns a short uppercase token.
 local function classifyPoint(carrier, brg, nm, altM, isClosing)
     if nm > 5 then return 'enroute' end
+    -- above 1,600 ft a jet is holding overhead, not in the landing pattern (pattern tops out at 1,200)
+    if altM > 490 then return 'STACK' end
     local fb = carrierFinalBearing(carrier)
     -- INITIAL: ~3 nm aft of ship on BRC, descending toward break
     local initBrg = (fb + 180) % 360
@@ -861,8 +938,10 @@ end
 -- Flag dispatch table
 -- ============================================================================
 -- For wind: durationMin (nil = stop). For beacons: kind + on/off.
+-- false = stop.  (It used to be nil, which is no table entry at all: the poll
+-- loop never saw flag 100, so "Stop" did nothing.)
 local FLAG_WIND = {
-    [100] = nil, [101] = 30, [102] = 60, [103] = 90,
+    [100] = false, [101] = 30, [102] = 60, [103] = 90,
     [104] = 120, [105] = 240, [106] = 480,
 }
 
@@ -923,10 +1002,10 @@ local function poll()
         local s = tostring(flag)
         if trigger.misc.getUserFlag(s) == 1 then
             trigger.action.setUserFlag(s, false)
-            local label = (durMin == nil) and 'Stop' or (durMin .. 'm')
+            local label = (not durMin) and 'Stop' or (durMin .. 'm')
             local applied = 0
             for _, c in ipairs(carriers) do
-                local ok, err = pcall(applyWind, c, durMin, label)
+                local ok, err = pcall(applyWind, c, durMin or nil, label)
                 if ok then applied = applied + 1
                 else say('wind error: ' .. tostring(err)) end
             end
@@ -984,11 +1063,15 @@ local function poll()
     -- are handled hook-side via file IPC + patched PLATCameraUI, not here).
     if trigger.misc.getUserFlag('210') == 1 then
         trigger.action.setUserFlag('210', false)
-        pcall(broadcastWaveOff)
+        pcall(broadcastWaveOff, carriers)
     end
     if trigger.misc.getUserFlag('211') == 1 then
         trigger.action.setUserFlag('211', false)
-        pcall(broadcastCut)
+        pcall(broadcastRogerBall, carriers)
+    end
+    if trigger.misc.getUserFlag('216') == 1 then
+        trigger.action.setUserFlag('216', false)
+        pcall(broadcastAddPower, carriers)
     end
     if trigger.misc.getUserFlag('212') == 1 then
         trigger.action.setUserFlag('212', false)
@@ -1085,7 +1168,8 @@ local function buildRadioMenu()
 
     local mLso = missionCommands.addSubMenu('LSO Calls', root)
     missionCommands.addCommand('Wave Off',          mLso, setFlagCmd(210))
-    missionCommands.addCommand('Cut / OK',          mLso, setFlagCmd(211))
+    missionCommands.addCommand('Roger Ball',        mLso, setFlagCmd(211))
+    missionCommands.addCommand('Add Power',         mLso, setFlagCmd(216))
     missionCommands.addCommand('Bingo',             mLso, setFlagCmd(212))
     missionCommands.addCommand('Recovery Complete', mLso, setFlagCmd(213))
     missionCommands.addCommand('Foul Deck',         mLso, setFlagCmd(214))

@@ -189,19 +189,31 @@ local FIELDS = {
     [25] = { 'isActiveAWACS', 'b' }, [26] = { 'onOff', 'b' }, [27] = { 'followRoads', 'b' },
     [28] = { 'fuel', 'u2' }, [29] = { 'desiredSpeed', 'd' }, [30] = { 'desiredSpeedType', 'b' },
     [31] = { 'desiredAltitude', 'd' }, [32] = { 'desiredAltitudeType', 'b' }, [33] = { 'leaderID', 'u4' },
-    [34] = { nil, 'skip24' }, [35] = { 'targetID', 'u4' }, [36] = { nil, 'skip24' },
+    [34] = { nil, 'skip24' }, [35] = { 'targetID', 'u4' }, [36] = { nil, 'coords' },
     [37] = { 'ROE', 'b' }, [38] = { 'reactionToThreat', 'b' }, [39] = { 'emissionsCountermeasures', 'b' },
     [40] = { nil, 'skip7' }, [41] = { nil, 'skip6' }, [42] = { nil, 'skip5' },
     [43] = { nil, 'ammo' }, [44] = { nil, 'contacts' }, [45] = { nil, 'path' },
     [46] = { 'isLeader', 'b' }, [47] = { 'operateAs', 'b' }, [48] = { 'shotsScatter', 'b' },
     [49] = { 'shotsIntensity', 'b' }, [50] = { 'health', 'b' }, [51] = { 'racetrackLength', 'd' },
-    [52] = { nil, 'skip24' }, [53] = { 'racetrackBearing', 'd' }, [54] = { 'timeToNextTasking', 'd' },
+    [52] = { nil, 'coords' }, [53] = { 'racetrackBearing', 'd' }, [54] = { 'timeToNextTasking', 'd' },
     [55] = { 'barrelHeight', 'd' }, [56] = { 'muzzleVelocity', 'd' }, [57] = { 'aimTime', 'd' },
     [58] = { 'shotsToFire', 'u4' }, [59] = { 'shotsBaseInterval', 'd' }, [60] = { 'shotsBaseScatter', 'd' },
     [61] = { 'engagementRange', 'd' }, [62] = { 'targetingRange', 'd' }, [63] = { 'aimMethodRange', 'd' },
     [64] = { 'acquisitionRange', 'd' }, [65] = { 'airborne', 'b' },
+    -- added by later Olympus releases (backend/core/include/datatypes.h, checked
+    -- 2026-12-13).  Without these every unit hit the resync path on a newer server.
+    [66] = { 'cargoWeight', 'd' }, [67] = { nil, 'draw' }, [68] = { 'customString', 's' },
+    [69] = { 'customInteger', 'u4' },
 }
 local END = 0xFF
+
+-- Size of one Olympus "Coords" on the wire.  Older builds send lat, lng, alt
+-- (24 bytes); v2.0.5 sends a fourth double after them (32 bytes: its front end
+-- reads and discards it).  The position, target position, racetrack anchor and
+-- every path point are Coords.  With the wrong size every field after the
+-- position is lost - seen on a v2.0.5 server as BRC 000 and speed 0.
+-- decodeUnits() works out which size the server uses.
+local COORD = 24
 
 local function readField(data, o, t)
     if t == 'b' then return data:byte(o), o + 1 end
@@ -219,15 +231,17 @@ local function readField(data, o, t)
         local lat = f64(data, o)
         local lng = f64(data, o + 8)
         local alt = f64(data, o + 16)
-        return { lat = lat, lng = lng, alt = alt }, o + 24
+        return { lat = lat, lng = lng, alt = alt }, o + COORD
     end
+    if t == 'coords' then return nil, o + COORD end
     if t == 'skip24' then return nil, o + 24 end
     if t == 'skip7' then return nil, o + 7 end
     if t == 'skip6' then return nil, o + 6 end
     if t == 'skip5' then return nil, o + 5 end
     if t == 'ammo' then return nil, o + 2 + u16(data, o) * 38 end
     if t == 'contacts' then return nil, o + 2 + u16(data, o) * 5 end
-    if t == 'path' then return nil, o + 2 + u16(data, o) * 24 end
+    if t == 'path' then return nil, o + 2 + u16(data, o) * COORD end
+    if t == 'draw' then return nil, o + 2 + u16(data, o) * 12 end   -- u32 argument + f64 value
     return nil, nil  -- unknown type
 end
 
@@ -249,12 +263,16 @@ end
 
 -- minimum bytes each wire type needs at offset o (so a truncated tail bails
 -- gracefully instead of erroring on string.byte -> nil arithmetic)
-local MINLEN = { b = 1, u2 = 2, u4 = 4, d = 8, ll = 24, skip24 = 24,
-                 skip7 = 7, skip6 = 6, skip5 = 5, s = 2, ammo = 2, contacts = 2, path = 2 }
+local MINLEN = { b = 1, u2 = 2, u4 = 4, d = 8, ll = 24, skip24 = 24, coords = 24,
+                 skip7 = 7, skip6 = 6, skip5 = 5, s = 2, ammo = 2, contacts = 2, path = 2, draw = 2 }
 
-local function decodeUnits(raw)
+-- what the last decode saw (logged by noteCarrier when the carrier state changes)
+local DSTAT = { bytes = 0, units = 0, resync = 0, unknown = {}, coord = COORD }
+
+local function decodeOnce(raw)
     local units = {}
     local n = #raw
+    DSTAT.bytes, DSTAT.units, DSTAT.resync, DSTAT.unknown = n, 0, 0, {}
     if n < 12 then return units end
     local o = 9  -- skip u64 time header (bytes 1..8)
     while o <= n - 4 and #units < 5000 do
@@ -268,6 +286,8 @@ local function decodeUnits(raw)
             if idx == END then break end
             local spec = FIELDS[idx]
             if not spec then
+                DSTAT.resync = DSTAT.resync + 1
+                DSTAT.unknown[idx] = (DSTAT.unknown[idx] or 0) + 1
                 o = nextBoundary(raw, o - 1)
                 okUnit = false
                 break
@@ -281,7 +301,22 @@ local function decodeUnits(raw)
         end
         if okUnit or u.position then units[#units + 1] = u end
     end
+    DSTAT.units = #units
     return units
+end
+
+-- Decode with the Coords size that worked last time; if that hits fields it
+-- cannot follow, try the other size and keep whichever follows the feed better.
+local function decodeUnits(raw)
+    local units = decodeOnce(raw)
+    if DSTAT.resync == 0 then DSTAT.coord = COORD return units end
+    local first = { units = units, resync = DSTAT.resync, unknown = DSTAT.unknown, coord = COORD }
+    COORD = (COORD == 24) and 32 or 24
+    units = decodeOnce(raw)
+    if DSTAT.resync < first.resync then DSTAT.coord = COORD return units end
+    COORD = first.coord
+    DSTAT.units, DSTAT.resync, DSTAT.unknown, DSTAT.coord = #first.units, first.resync, first.unknown, COORD
+    return first.units
 end
 
 -- ── recovery computation (same math as the hook's mission-side CG_QUERY) ────
@@ -326,6 +361,28 @@ local function modexOf(u)
     return (v:gsub('[|\r\n]', ' '))
 end
 
+-- ── map grid ────────────────────────────────────────────────────────────────
+-- Olympus reports a heading against the MAP GRID, not true north (ship on a
+-- grid-west course: heading 270.0 while its true heading was 274.8 at 40 E on
+-- the Caucasus).  Offsets worked out from lat/lon are in the TRUE frame, so
+-- mixing the two rotated every deck / pattern position about the ship by the
+-- grid convergence (a jet parked 24 m to starboard, 140 m aft, came out 12 m
+-- to starboard).  The game's own terrain module gives map metres for a
+-- lat/lon; use it when it is there, else fall back to lat/lon offsets.
+local Terrain = nil
+do
+    local ok, t = pcall(require, 'terrain')
+    if ok and type(t) == 'table' and type(t.convertLatLonToMeters) == 'function' then Terrain = t end
+end
+local FRAME = 'lat/lon'      -- which frame the last compute() used (logged)
+local function toMap(lat, lon)
+    if not Terrain then return nil end
+    local ok, x, z = pcall(Terrain.convertLatLonToMeters, lat, lon)
+    if ok and type(x) == 'number' and type(z) == 'number' then return x, z end
+    return nil
+end
+function CGOLY._setTerrain(t) Terrain = t end   -- offline tests only
+
 local function compute(units)
     -- carrier pick: must be ALIVE (Olympus keeps sunk units with alive=0 —
     -- without this a wreck, or the first of two carriers in feed order, wins)
@@ -343,6 +400,16 @@ local function compute(units)
     local fc, fs = math.cos(fR), math.sin(fR)
     local latScale = 111320.0
     local lonScale = 111320.0 * math.cos(math.rad(clat))
+    -- carrier in map metres (x = grid north, z = grid east), when available
+    local cx, cz = toMap(clat, clon)
+    if cx then
+        -- sanity: 0.01 degree of latitude must come out near 1.11 km, else the
+        -- module is not answering for this map and lat/lon offsets are safer
+        local nx, nz = toMap(clat + 0.01, clon)
+        local d = nx and math.sqrt((nx - cx) ^ 2 + (nz - cz) ^ 2) or 0
+        if d < 1000 or d > 1230 then cx, cz = nil, nil end
+    end
+    FRAME = cx and 'map grid' or 'lat/lon'
 
     local ccz, stack, pattern, deck = {}, {}, {}, {}
     for _, u in ipairs(units) do
@@ -354,6 +421,10 @@ local function compute(units)
             if u.alive == 0 then break end
             local north = (u.position.lat - clat) * latScale
             local east = (u.position.lng - clon) * lonScale
+            if cx then
+                local ux, uz = toMap(u.position.lat, u.position.lng)
+                if ux then north, east = ux - cx, uz - cz end
+            end
             local nm = math.sqrt(north * north + east * east) / NM
             if nm > 60 then break end
             local altM = u.position.alt or 0
@@ -381,11 +452,16 @@ local function compute(units)
             end
             if not airborne then break end
 
+            -- The landing pattern tops out at 1,200 ft (spin); the overhead stack
+            -- starts at 2,000.  Above 1,600 ft a jet is holding, whatever its
+            -- heading, and gets no pattern name (same rule as the mission query).
             local point = 'enroute'
-            if nm <= 4 then
+            if nm <= 4 and altM > 490 then
+                point = 'STACK'
+            elseif nm <= 4 then
                 local dBRC = math.abs(angDelta(achdg, brc))
                 local dREC = math.abs(angDelta(achdg, norm(brc + 180)))
-                if nm < 0.45 then point = 'TRAP'
+                if nm < 0.45 and altM < 90 then point = 'TRAP'
                 elseif acAhead < 300 and math.abs(acStbd) < 650 and altM < 150 and dBRC < 60 then point = 'GROOVE'
                 elseif acStbd < -650 and dREC < 55 then
                     if acAhead > 350 then point = 'DOWNWIND'
@@ -403,12 +479,16 @@ local function compute(units)
                     modex, altFt, gs, point, jx, jy)
             end
             if nm < 60 and nm > 8 then
-                ccz[#ccz + 1] = string.format('%s|%d|%.1f|%d|%d|%s|%d',
-                    modex, floor(brg + 0.5) % 360, nm, altFt, gs, role, floor(achdg + 0.5) % 360)
+                -- bearing to a tenth of a degree and range to a hundredth of a mile
+                -- (beta72): whole degrees are a quarter of a mile at 30 nm, which put
+                -- holding jets visibly off the drawn legs
+                ccz[#ccz + 1] = string.format('%s|%.1f|%.2f|%d|%d|%s|%d',
+                    modex, brg % 360, nm, altFt, gs, role, floor(achdg + 0.5) % 360)
             end
             if nm < 12 and role ~= 'TKR' then
-                pattern[#pattern + 1] = string.format('%s|%d|%d|%s|%d|%d',
-                    modex, altFt, gs, point, floor(acAhead + 0.5), floor(acStbd + 0.5))
+                -- metres to one decimal: the grader's lineup limits in close are 1.5 m
+                pattern[#pattern + 1] = string.format('%s|%d|%d|%s|%.1f|%.1f',
+                    modex, altFt, gs, point, acAhead, acStbd)
             end
         until true
     end
@@ -434,6 +514,67 @@ local function compute(units)
         brc % 360, fb % 360, cs, tod, clat, clon, cvSpdKt)
     return { ship = ship, stack = table.concat(stack, '\n'), ccz = table.concat(ccz, '\n'),
              pattern = table.concat(pattern, '\n'), deck = table.concat(deck, '\n') }
+end
+
+-- Log (once per change) whether the carrier was recognised, and when it was not,
+-- which ship types ARE in the feed, so CV_PAT can be extended from a dcs.log.
+local cvSeen = nil
+local function noteCarrier(units, res)
+    local found = (res ~= nil)
+    -- log on every change of: carrier found / not found / the picture being empty
+    local key = (found and 'cv' or 'nocv') .. ((#units == 0) and ':empty' or '')
+    if key == cvSeen then return end
+    cvSeen = key
+    -- one line that tells a decode problem from a missing / unrecognised carrier
+    local cats, withPos, named = {}, 0, 0
+    for _, u in ipairs(units) do
+        local cat = tostring(u.category or '?'):gsub('[^%w_%-]', '?'):sub(1, 16)
+        cats[cat] = (cats[cat] or 0) + 1
+        if u.position then withPos = withPos + 1 end
+        if u.name and u.name ~= '' then named = named + 1 end
+    end
+    local cl = {}
+    for k, v in pairs(cats) do cl[#cl + 1] = k .. '=' .. v end
+    table.sort(cl)
+    local ul = {}
+    for k, v in pairs(DSTAT.unknown) do ul[#ul + 1] = string.format('field %d (%d times)', k, v) end
+    table.sort(ul)
+    L(string.format('feed: %d bytes, %d units (%d with position, %d with a type name), categories: %s, %d-byte positions, unknown fields: %s',
+        DSTAT.bytes, #units, withPos, named, (#cl > 0) and table.concat(cl, ' ') or 'none',
+        DSTAT.coord or 0, (#ul > 0) and table.concat(ul, ' ') or 'none'))
+    if #units > 0 then
+        L('positions relative to the ship are worked out in the ' .. FRAME .. ' frame'
+            .. ((FRAME == 'lat/lon') and ' (map grid not available: they may be turned a few degrees)' or ''))
+    end
+    if #units == 0 then
+        L('the Olympus server sent an EMPTY picture (0 units). Olympus only sees the DCS server it runs on: '
+            .. 'on any other server there is no BRC / FB / traffic from it.')
+        return
+    end
+    if found then
+        L('carrier recognised: ' .. tostring(res.ship):gsub('\n', '  '))
+        return
+    end
+    local function typesOf(pred)
+        local names, seen = {}, {}
+        for _, u in ipairs(units) do
+            if u.name and u.name ~= '' and not seen[u.name] and #names < 25 and pred(u) then
+                seen[u.name] = true
+                names[#names + 1] = (tostring(u.name):gsub('[^%w _%-%.]', '?'))
+            end
+        end
+        return names
+    end
+    local ships = typesOf(function(u)
+        local cat = tostring(u.category or ''):lower()
+        return cat:find('nav', 1, true) ~= nil or cat:find('ship', 1, true) ~= nil
+    end)
+    if #ships > 0 then
+        L('NO carrier recognised. Ship types in the feed: ' .. table.concat(ships, ', '))
+    else
+        L('NO carrier recognised and no ships in the feed. Unit types seen: '
+            .. table.concat(typesOf(function() return true end), ', '))
+    end
 end
 
 -- ── connection state machine (non-blocking; spread across frames) ───────────
@@ -477,14 +618,23 @@ function CGOLY.configure(host, port, password)
             return nil, S.lastError
         end
     end
+    -- Olympus' backend is registered with Windows (http.sys) under the address
+    -- in olympus.json, "localhost" by default.  http.sys answers
+    -- "400 Bad Request - Invalid Hostname" to any other Host header, so a
+    -- loopback address must be sent as "localhost".
+    local hostHdr = host
+    if host:match('^127%.%d+%.%d+%.%d+$') or host == '::1' then
+        hostHdr = 'localhost'
+    end
     S.req = 'GET /olympus/units?time=0 HTTP/1.0\r\n'
-        .. 'Host: ' .. host .. ':' .. tostring(S.port) .. '\r\n'
+        .. 'Host: ' .. hostHdr .. ':' .. tostring(S.port) .. '\r\n'
         .. 'Authorization: ' .. S.auth .. '\r\n'
         .. 'Connection: close\r\n\r\n'
     return true
 end
 
 function CGOLY.start()
+    cvSeen = nil
     S.enabled = true
     S.everOk = false
     S.fails = 0
@@ -506,6 +656,7 @@ function CGOLY.status()
         enabled = S.enabled, ok = S.everOk, fails = S.fails,
         lastError = S.lastError, state = S.state,
         ageSecs = (S.lastOk > 0 and socket) and (socket.gettime() - S.lastOk) or nil,
+        units = DSTAT.units, carrier = (S.result ~= nil),
     }
 end
 function CGOLY.result() return S.result end
@@ -592,7 +743,12 @@ function CGOLY.tick()
                 local code, body = parseHttp(S.buf)
                 closeSock()
                 if code == 200 and body then
-                    local okD, res = pcall(function() return compute(decodeUnits(body)) end)
+                    local okD, res = pcall(function()
+                        local units = decodeUnits(body)
+                        local r = compute(units)
+                        pcall(noteCarrier, units, r)
+                        return r
+                    end)
                     if okD and res then
                         S.result = res
                         S.everOk = true
@@ -615,6 +771,8 @@ function CGOLY.tick()
                     S.enabled = false
                     S.everOk = false
                     S.lastError = 'auth rejected (check Game master password)'
+                elseif code == 400 then
+                    fail('HTTP 400 - Olympus refused the host name (try "localhost", or the name in its olympus.json)')
                 elseif code then
                     fail('HTTP ' .. tostring(code))
                 else

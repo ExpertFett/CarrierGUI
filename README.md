@@ -13,7 +13,7 @@ without alt-tabbing. Built for squadron CQ nights and LSO/controller duty.
 |-----|---------------|
 | **MARSHALL** | 60 nm CCZ radar with bearing leaders, flight-clustered marshal table ("203 +1"), angels/EAT assignments, scripted marshal radio readback (CV-1 phrasing), MOTHER data block, live weather, turn-into-wind + CASE broadcast buttons |
 | **TOWER** | CASE I 5 nm overhead + angels 2–6 stack ladder (500 ft rungs), click-to-Charlie stack management, auto-commence, **LEVEL-OFF radar** (the commence→break / spin band nobody can see otherwise), CASE II/III marshal racetrack with radial/DME/EAT |
-| **LSO** | Live pattern plot sized from real squadron tacviews, groove timer, **AUTO-PADDLES** — native LSO grading of every pass (zones X/IM/IC/AR, shorthand like `(H)X (LUL)IM`, wire estimate, OK/FAIR/NG/CUT/Bolter/WO), WAVE OFF / CUT lights, PLAT NVG gain, recovery-sequence list |
+| **LSO** | Live pattern plot sized from real squadron tacviews, groove timer, **AUTO-PADDLES** — native LSO grading of every pass (zones X/IM/IC/AR, shorthand like `(H)X (LUL)IM`, wire estimate, OK/FAIR/NG/CUT/Bolter/WO), WAVE OFF / ROGER BALL / ADD POWER lights, PLAT NVG gain, recovery-sequence list |
 | **DECKBOSS** | Real top-down deck image with live aircraft plots, ON DECK list with zones, **conga-line taxi route** overlay, deck lights + TACAN/ICLS/LINK4/ACLS controls |
 
 Off-altitude jets flag **red** in every table (>100 ft off assigned marshal

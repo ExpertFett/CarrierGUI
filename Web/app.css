@@ -1,0 +1,27 @@
+/* CarrierGUI v2.0 - the panel drawn by DCS's own Chromium */
+@font-face { font-family: "DejaVu LGC Sans Condensed"; src: url("fonts/DejaVuLGCSansCondensed.ttf") format("truetype"); font-weight: 400; }
+@font-face { font-family: "DejaVu LGC Sans Condensed"; src: url("fonts/DejaVuLGCSansCondensed-Bold.ttf") format("truetype"); font-weight: 700; }
+
+html, body { margin: 0; height: 100%; background: #10161a; overflow: hidden; user-select: none; -webkit-user-select: none; }
+#stage { position: absolute; left: 0; top: 0; width: 540px; height: 940px; transform-origin: 0 0; overflow: hidden;
+         font-family: "DejaVu LGC Sans Condensed", "Arial Narrow", Arial, sans-serif; font-weight: 700; color: #fff;
+         background: #464646; }
+#stage > div { position: absolute; box-sizing: border-box; white-space: pre; overflow: visible; line-height: 1.12; }
+#stage > div.btn { display: flex; align-items: center; justify-content: center; cursor: pointer; border: 1px solid transparent; }
+#stage > div.btn.off { cursor: default; }
+#stage > div.click { cursor: pointer; }
+#stage > div.pic { background-size: 100% 100%; background-repeat: no-repeat; }
+#stage > div.ha-max { text-align: right; }
+#stage > div.ha-middle { text-align: center; }
+#stage > div.wrap { white-space: pre-wrap; }
+#stage input { position: absolute; box-sizing: border-box; background: #141a1e; color: #e6ecef; border: 1px solid #5a646c;
+               font: inherit; font-weight: 400; padding: 0 6px; outline: none; }
+#stage input:focus { border-color: #f2b13c; }
+#note { position: fixed; left: 8px; bottom: 8px; padding: 4px 8px; background: rgba(0,0,0,.7); color: #f2b13c;
+        font: 12px Consolas, monospace; border-radius: 3px; }
+/* hover text: the widget gets a bigger hover area (a dot is 5 px), the box follows the mouse */
+#stage > div.tip { cursor: default; }
+#stage > div.tip::before { content: ""; position: absolute; inset: -4px; }
+#tip { position: fixed; z-index: 1000; pointer-events: none; white-space: pre; padding: 5px 8px;
+  background: rgba(10, 16, 14, 0.94); color: #d8f0dc; border: 1px solid #3f6b4c; border-radius: 3px;
+  font: 400 13px/1.35 "DejaVu LGC Sans Condensed", sans-serif; box-shadow: 0 2px 8px rgba(0,0,0,0.5); }

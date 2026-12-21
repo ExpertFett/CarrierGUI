@@ -24,6 +24,10 @@ for %%R in (%ROOTS%) do (
         echo Removed: !TARGET!\carrier-gui.dlg
         set /a REMOVED+=1
     )
+    if exist "!TARGET!\art_marshall.tga" (
+        del /Q "!TARGET!\art_*.tga" >nul 2>&1
+        echo Removed: !TARGET!\art_*.tga
+    )
 )
 
 echo.

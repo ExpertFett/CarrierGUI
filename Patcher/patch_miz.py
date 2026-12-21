@@ -47,295 +47,490 @@ MARKER           = '-- CARRIER_GUI_BRIDGE_PATCH_v1'
 MARKER_BEGIN     = '-- BEGIN ' + MARKER
 MARKER_END       = '-- END '   + MARKER
 
-# DCS carrier illumination modes (these may need tuning — verify in DCS):
-#   0 = Off, 1 = Auto, 2 = Nav, 3 = Launch, 4 = Recovery
+# (flag, lighting mode, label).  Mode ids are the Mission Editor's own, from
+# lightsModes in MissionEditor/modules/me_trigrules.lua:
+#   -2 = OFF, -1 = AUTO, 0 = NAVIGATION, 1 = AC LAUNCH, 2 = AC RECOVERY
 LIGHTS_FLAGS = [
-    (10, 0, 'Off'),
-    (11, 1, 'Auto'),
-    (12, 2, 'Nav'),
-    (13, 3, 'Launch'),
-    (14, 4, 'Recovery'),
+    (10, -2, 'Off'),
+    (11, -1, 'Auto'),
+    (12, 0, 'Nav'),
+    (13, 1, 'Launch'),
+    (14, 2, 'Recovery'),
 ]
 
 CARRIER_TYPE_PATTERNS = ['CVN', 'Stennis', 'VINSON', 'Forrestal']
 
 
 # ---------------------------------------------------------------------------
-# Lua text helpers
-# ---------------------------------------------------------------------------
-def lua_quote(s: str) -> str:
-    """Wrap a string for safe inclusion in Lua source as a long-bracket literal."""
-    # Find an [[ ... ]] level not present in the string.
-    level = 0
-    while ('[' + '=' * level + '[') in s or (']' + '=' * level + ']') in s:
-        level += 1
-    eq = '=' * level
-    return f'[{eq}[\n{s}\n]{eq}]'
-
-
-def build_bridge_action_string() -> str:
-    """The Lua code embedded in the bridge-load trigger."""
-    bridge_src = BRIDGE_PATH.read_text(encoding='utf-8')
-    quoted = lua_quote(bridge_src)
-    return (
-        f'{MARKER_BEGIN}\n'
-        f'a_do_script({quoted})\n'
-        f'{MARKER_END}'
-    )
-
-
-def build_lights_action_string(mode: int) -> str:
-    """
-    Inline trigger-action source for one lights mode.
-    Runs in the only env where a_set_carrier_illumination_mode is reachable.
-    Loops every coalition's groups, finds ship units whose typeName matches a
-    carrier pattern, and applies the mode by unitId.
-    """
-    type_checks = ' or '.join(
-        f'string.find(tn, "{p}")' for p in CARRIER_TYPE_PATTERNS
-    )
-    return (
-        f'{MARKER_BEGIN}_LIGHTS_{mode}\n'
-        f'do\n'
-        f'  local mode = {mode}\n'
-        f'  for _, side in pairs({{coalition.side.BLUE, coalition.side.RED, coalition.side.NEUTRAL}}) do\n'
-        f'    local gs = coalition.getGroups(side, Group.Category.SHIP)\n'
-        f'    if gs then\n'
-        f'      for _, g in pairs(gs) do\n'
-        f'        if g:isExist() then\n'
-        f'          for _, u in pairs(g:getUnits() or {{}}) do\n'
-        f'            if u:isExist() then\n'
-        f'              local tn = u:getTypeName() or ""\n'
-        f'              if {type_checks} then\n'
-        f'                pcall(function() a_set_carrier_illumination_mode(u:getID(), mode) end)\n'
-        f'              end\n'
-        f'            end\n'
-        f'          end\n'
-        f'        end\n'
-        f'      end\n'
-        f'    end\n'
-        f'  end\n'
-        f'end\n'
-        f'{MARKER_END}_LIGHTS_{mode}'
-    )
-
-
-# ---------------------------------------------------------------------------
 # Mission file editing
 # ---------------------------------------------------------------------------
-# .miz mission files are Lua-data starting with `mission = { ... }`. We don't
-# attempt full Lua parsing — instead we surgically insert new trigger entries
-# into the existing trig.actions / conditions / func / flag arrays.
+# A .miz "mission" file is Lua data: `mission = { ... }`.  A trigger lives in
+# FIVE places that must agree on its index N (this is exactly what the Mission
+# Editor writes - see MissionEditor/modules/me_trigrules.lua):
 #
-# Strategy:
-#   * Remove any existing block bracketed by MARKER_BEGIN..MARKER_END.
-#   * Find max existing trig action index N, append our entries starting at N+1.
-#   * For each new trigger: action="our lua chunk", condition="return true",
-#     func calls the action when its flag fires (using c_flag_is_true), flag=0.
+#   mission.trigrules[N]        the editor's description (rules, actions, comment)
+#   mission.trig.conditions[N]  "return(c_flag_is_true("10") )"
+#   mission.trig.actions[N]     "a_clear_flag("10");"  (+ " mission.trig.func[N]=nil;" for ONCE)
+#   mission.trig.func[N]        the dispatcher line the game runs every tick
+#   mission.trig.flag[N]        true
 #
-# We append entries by replacing the trig table block. To stay safe across
-# DCS mission file format quirks, we operate on a string of the mission file.
+# The game only runs trig.*; the editor only reads trigrules.  The first
+# version of this patcher wrote trigrules-shaped tables into whichever
+# ["actions"] table came first in the file (trig.actions in an editor-saved
+# mission, result.blue.actions in a pydcs one).  Nothing ever ran them, and
+# its lighting mode numbers were wrong as well.  This version parses the file
+# properly and writes all five places.
 
-# ---------------------------------------------------------------------------
-# Real DCS .miz trigger entry shapes (derived from inspecting actual missions)
-# ---------------------------------------------------------------------------
-# triggerOnce  = fires once when rules become true, never again.
-# triggerFront = fires on rising edge (false->true) of rules — but the flag
-#                must be cleared in the action so the NEXT press is also a
-#                rising edge. Used here for button-triggered actions.
-#
-# Note that DCS does NOT have a "triggerStart" predicate. Earlier versions of
-# this patcher used that and DCS silently never fired anything.
-
-# Bridge loader: fires once, 1 second after mission start.
-BRIDGE_ENTRY_TEMPLATE = """\
-            [{idx}] =
-            {{
-                ["rules"] =
-                {{
-                    [1] =
-                    {{
-                        ["predicate"] = "c_time_after",
-                        ["seconds"] = 1,
-                    }},
-                }},
-                ["comment"] = "CarrierGUI: load bridge",
-                ["eventlist"] = "",
-                ["predicate"] = "triggerOnce",
-                ["actions"] =
-                {{
-                    [1] = {{
-                        ["text"] = {action_text},
-                        ["predicate"] = "a_do_script",
-                    }},
-                }},
-                ["colorItem"] = "0xff8800ff",
-            }},
-"""
-
-# Lights / flag-driven entry: fires every time flag rises to true. After the
-# script runs we MUST clear the flag so the next button press is a fresh
-# rising edge.
-FLAG_ACTION_ENTRY_TEMPLATE = """\
-            [{idx}] =
-            {{
-                ["rules"] =
-                {{
-                    [1] = {{
-                        ["flag"] = "{flag}",
-                        ["value"] = 1,
-                        ["predicate"] = "c_flag_is_true",
-                    }},
-                }},
-                ["comment"] = "CarrierGUI: {comment}",
-                ["eventlist"] = "",
-                ["predicate"] = "triggerFront",
-                ["actions"] =
-                {{
-                    [1] = {{
-                        ["text"] = {action_text},
-                        ["predicate"] = "a_do_script",
-                    }},
-                    [2] = {{
-                        ["flag"] = "{flag}",
-                        ["predicate"] = "a_clear_flag",
-                    }},
-                }},
-                ["colorItem"] = "0xff8800ff",
-            }},
-"""
+COMMENT_PREFIX = 'CarrierGUI: '
+COMMENT_BRIDGE = COMMENT_PREFIX + 'load bridge'
 
 
-# All our inserted entries start with this exact prefix at column 0 of a
-# line. The marker lets us find the OUTER entry (not the inner [1]=action
-# wrapper that also contains the marker text).
-_ENTRY_INDENT      = '            '          # 12 spaces
-_ENTRY_LINE_RE     = re.compile(r'\n' + _ENTRY_INDENT + r'\[\d+\] =\n')
+class LuaParseError(RuntimeError):
+    pass
 
 
-def strip_existing_patch(mission_src: str) -> str:
-    """
-    Remove every CarrierGUI-inserted "[N] = { ... }" entry.
-    Brace-aware so it correctly handles the bridge entry which embeds
-    hundreds of '{' / '}' inside its Lua payload.
-    """
-    result = mission_src
+class Node:
+    """One parsed Lua value with its position in the source text."""
+    __slots__ = ('kind', 'start', 'end', 'value', 'items', 'close', 'sep_ok')
+
+    def __init__(self, kind, start, end, value=None):
+        self.kind, self.start, self.end, self.value = kind, start, end, value
+        self.items = None      # tables: list of (key, key_start, node)
+        self.close = None      # tables: index of the closing '}'
+        self.sep_ok = True     # tables: last entry is followed by a separator
+
+    def get(self, key):
+        if self.kind != 'table':
+            return None
+        for k, _ks, n in self.items:
+            if k == key:
+                return n
+        return None
+
+    def entries(self):
+        return self.items if self.kind == 'table' else []
+
+    def py(self):
+        """Plain Python value (tables become dicts)."""
+        if self.kind == 'table':
+            return {k: n.py() for k, _ks, n in self.items}
+        return self.value
+
+
+_WS_RE   = re.compile(r'(?:\s+|--(?!\[=*\[)[^\n]*)*')
+_DQ_RE   = re.compile(r'"(?:[^"\\]|\\.)*"', re.S)
+_SQ_RE   = re.compile(r"'(?:[^'\\]|\\.)*'", re.S)
+_NUM_RE  = re.compile(r'[-+]?(?:0[xX][0-9a-fA-F]+|(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)')
+_LONG_RE = re.compile(r'\[(=*)\[')
+_NAME_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
+_ESC_RE  = re.compile(r'\\(\d{1,3}|\r?\n|.)', re.S)
+_ESC_MAP = {'n': '\n', 't': '\t', 'r': '\r', 'a': '\a', 'b': '\b', 'f': '\f', 'v': '\v'}
+
+
+def _unescape(body: str) -> str:
+    def rep(m):
+        c = m.group(1)
+        if c[0].isdigit():
+            return chr(int(c))
+        if c in ('\n', '\r\n'):
+            return '\n'
+        return _ESC_MAP.get(c, c)
+    return _ESC_RE.sub(rep, body)
+
+
+def _skip(src: str, pos: int) -> int:
     while True:
-        marker_pos = result.find(MARKER)
-        if marker_pos == -1:
-            break
-
-        # Find the line that starts our outer entry: the LAST occurrence of
-        # "\n<12 spaces>[<num>] =\n" before marker_pos. That's where we
-        # inserted at column 12.
-        head = result[:marker_pos]
-        last = None
-        for m in _ENTRY_LINE_RE.finditer(head):
-            last = m
-        if last is None:
-            # Marker not preceded by our insertion shape — bail.
-            break
-
-        entry_start = last.start() + 1  # skip leading '\n'
-        # The opening '{' is on the next line at the same indent. Find it.
-        brace_search_from = last.end()
-        brace_pos = result.find('{', brace_search_from)
-        if brace_pos == -1:
-            break
-
-        # Walk forward to find matching close brace.
-        k = brace_pos + 1
-        depth = 1
-        while k < len(result) and depth > 0:
-            ch = result[k]
-            if ch == '{':
-                depth += 1
-            elif ch == '}':
-                depth -= 1
-            k += 1
-        if depth != 0:
-            break
-
-        # Consume trailing ",\n"
-        if k < len(result) and result[k] == ',':
-            k += 1
-        if k < len(result) and result[k] == '\n':
-            k += 1
-
-        result = result[:entry_start] + result[k:]
-    return result
+        pos = _WS_RE.match(src, pos).end()
+        if src.startswith('--', pos):                  # a --[[ long comment ]]
+            m = _LONG_RE.match(src, pos + 2)
+            close = src.find(']' + m.group(1) + ']', m.end())
+            if close < 0:
+                raise LuaParseError('unterminated long comment at %d' % pos)
+            pos = close + len(m.group(1)) + 2
+            continue
+        return pos
 
 
-def patch_mission_lua(mission_src: str) -> str:
-    """Insert the bridge-load trigger + 5 lights triggers into mission Lua."""
-    mission_src = strip_existing_patch(mission_src)
-
-    # Find trig = { ... actions = { [1] = {...}, [2] = {...}, ... }, ... }
-    # We don't have a guaranteed start index; just append after the last entry.
-    # Locate the actions array block.
-    m = re.search(r'\["actions"\]\s*=\s*\{', mission_src)
+def _parse_long(src: str, pos: int):
+    m = _LONG_RE.match(src, pos)
     if not m:
-        # No actions table at all — DCS always has trig structures, but if the
-        # mission is unusual, refuse rather than corrupt.
-        raise RuntimeError('Could not locate ["actions"] table in mission file')
+        return None
+    closer = ']' + m.group(1) + ']'
+    end = src.find(closer, m.end())
+    if end < 0:
+        raise LuaParseError('unterminated long string at %d' % pos)
+    body = src[m.end():end]
+    if body.startswith('\r\n'):
+        body = body[2:]
+    elif body.startswith('\n'):
+        body = body[1:]
+    return Node('str', pos, end + len(closer), body)
 
-    # Find current max index across the actions table by scanning [N] = entries
-    # inside the trig.actions block. To keep regex simple we capture all
-    # bracketed integer keys in the file; on a well-formed mission this
-    # over-approximates safely (we just want a fresh index).
-    indices = [int(x) for x in re.findall(r'\[(\d+)\]\s*=\s*\{', mission_src)]
-    next_idx = (max(indices) if indices else 0) + 1
 
-    # Build new entries.
-    new_entries = []
+def parse_value(src: str, pos: int) -> Node:
+    pos = _skip(src, pos)
+    if pos >= len(src):
+        raise LuaParseError('unexpected end of file')
+    ch = src[pos]
+    if ch == '{':
+        node = Node('table', pos, pos)
+        node.items = []
+        auto = 1
+        p = _skip(src, pos + 1)
+        while True:
+            if p >= len(src):
+                raise LuaParseError('unterminated table opened at %d' % pos)
+            if src[p] == '}':
+                break
+            key_start = p
+            key = None
+            if src[p] == '[' and not _LONG_RE.match(src, p):
+                k = parse_value(src, p + 1)
+                q = _skip(src, k.end)
+                if src[q:q + 1] != ']':
+                    raise LuaParseError('expected ] at %d' % q)
+                q = _skip(src, q + 1)
+                if src[q:q + 1] != '=':
+                    raise LuaParseError('expected = at %d' % q)
+                key, p = k.value, q + 1
+            else:
+                m = _NAME_RE.match(src, p)
+                if m and m.group(0) not in ('true', 'false', 'nil'):
+                    q = _skip(src, m.end())
+                    if src[q:q + 1] == '=' and src[q:q + 2] != '==':
+                        key, p = m.group(0), q + 1
+            if key is None:
+                key = auto
+                auto += 1
+            val = parse_value(src, p)
+            node.items.append((key, key_start, val))
+            p = _skip(src, val.end)
+            if src[p:p + 1] in (',', ';'):
+                node.sep_ok = True
+                p = _skip(src, p + 1)
+            else:
+                node.sep_ok = False
+        node.close = p
+        node.end = p + 1
+        return node
+    if ch == '"' or ch == "'":
+        m = (_DQ_RE if ch == '"' else _SQ_RE).match(src, pos)
+        if not m:
+            raise LuaParseError('unterminated string at %d' % pos)
+        return Node('str', pos, m.end(), _unescape(m.group(0)[1:-1]))
+    if ch == '[':
+        node = _parse_long(src, pos)
+        if node:
+            return node
+    m = _NUM_RE.match(src, pos)
+    if m:
+        txt = m.group(0)
+        try:
+            val = int(txt, 0) if re.fullmatch(r'[-+]?(?:0[xX][0-9a-fA-F]+|\d+)', txt) else float(txt)
+        except ValueError:
+            val = float(txt)
+        return Node('num', pos, m.end(), val)
+    m = _NAME_RE.match(src, pos)
+    if m and m.group(0) in ('true', 'false', 'nil'):
+        return Node('const', pos, m.end(), {'true': True, 'false': False, 'nil': None}[m.group(0)])
+    raise LuaParseError('cannot parse a value at %d: %r' % (pos, src[pos:pos + 30]))
 
-    # 1) bridge-loader: fires once 1s after mission start (triggerOnce +
-    #    c_time_after rule). Runs the embedded bridge lua via a_do_script.
-    bridge_action = build_bridge_action_string()
-    bridge_entry = BRIDGE_ENTRY_TEMPLATE.format(
-        idx=next_idx,
-        action_text=lua_quote(bridge_action),
-    )
-    new_entries.append(bridge_entry)
-    next_idx += 1
 
-    # 2) five lights triggers — each fires on rising edge of its flag, then
-    #    clears the flag so the next button press is a fresh rising edge.
+def parse_mission(src: str) -> Node:
+    m = re.match(r'\s*mission\s*=\s*', src)
+    if not m:
+        raise RuntimeError('This does not look like a DCS mission file (no "mission = {")')
+    root = parse_value(src, m.end())
+    if root.kind != 'table':
+        raise RuntimeError('mission is not a table')
+    return root
+
+
+# ---- writing Lua ----------------------------------------------------------
+def lua_str(s: str) -> str:
+    """A double-quoted Lua string literal."""
+    out = s.replace('\\', '\\\\').replace('"', '\\"').replace('\r', '\\r').replace('\n', '\\n')
+    return '"' + out + '"'
+
+
+def lua_long(s: str) -> str:
+    """A long-bracket Lua string literal ([==[ ... ]==]) holding s exactly."""
+    s = s.replace('\r\n', '\n').replace('\r', '\n')
+    level = 1
+    while (']' + '=' * level + ']') in s or s.endswith(']' + '=' * level):
+        level += 1
+    eq = '=' * level
+    return '[' + eq + '[\n' + s + ']' + eq + ']'       # the newline after [==[ is dropped by Lua
+
+
+class Raw:
+    """A pre-formatted Lua literal."""
+    def __init__(self, text):
+        self.text = text
+
+
+def lua_dump(v, ind: str, unit: str) -> str:
+    if isinstance(v, Raw):
+        return v.text
+    if isinstance(v, bool):
+        return 'true' if v else 'false'
+    if isinstance(v, (int, float)):
+        return repr(v)
+    if isinstance(v, str):
+        return lua_str(v)
+    if isinstance(v, dict):
+        inner = ind + unit
+        parts = []
+        for k, x in v.items():
+            ks = ('[%d]' % k) if isinstance(k, int) else ('[' + lua_str(k) + ']')
+            parts.append(inner + ks + ' = ' + lua_dump(x, inner, unit) + ',\n')
+        return '{\n' + ''.join(parts) + ind + '}'
+    raise TypeError(type(v))
+
+
+# ---- what we add ----------------------------------------------------------
+def bridge_script_text() -> str:
+    src = BRIDGE_PATH.read_text(encoding='utf-8').replace('\r\n', '\n')
+    return MARKER_BEGIN + '\n' + src.rstrip('\n') + '\n' + MARKER_END + '\n'
+
+
+def find_carriers(root: Node):
+    """[(unitId, unit name, type)] for every carrier in the mission."""
+    found = []
+    coal = root.get('coalition')
+    for _side, _ks, side in (coal.entries() if coal else []):
+        countries = side.get('country')
+        for _c, _ks2, country in (countries.entries() if countries else []):
+            ship = country.get('ship')
+            groups = ship.get('group') if ship else None
+            for _g, _ks3, group in (groups.entries() if groups else []):
+                units = group.get('units')
+                for _u, _ks4, unit in (units.entries() if units else []):
+                    u = unit.py() if unit.kind == 'table' else {}
+                    typ = str(u.get('type', ''))
+                    if any(p.lower() in typ.lower() for p in CARRIER_TYPE_PATTERNS) and isinstance(u.get('unitId'), int):
+                        found.append((u['unitId'], str(u.get('name', '')), typ))
+    return found
+
+
+def build_triggers(carriers):
+    """The triggers to add, as (comment, kind, rule, actions).
+    kind is 'triggerOnce' or 'triggerFront'."""
+    trigs = [(
+        COMMENT_BRIDGE, 'triggerOnce',
+        {'predicate': 'c_time_after', 'seconds': 1},
+        [{'predicate': 'a_do_script', 'text': Raw(lua_long(bridge_script_text()))}],
+    )]
     for flag, mode, label in LIGHTS_FLAGS:
-        entry = FLAG_ACTION_ENTRY_TEMPLATE.format(
-            idx=next_idx,
-            comment=f'Lights {label}',
-            action_text=lua_quote(build_lights_action_string(mode)),
-            flag=flag,
-        )
-        new_entries.append(entry)
+        if not carriers:
+            break
+        acts = [{'predicate': 'a_set_carrier_illumination_mode', 'unit': uid, 'lightsMode': mode}
+                for uid, _n, _t in carriers]
+        acts.append({'predicate': 'a_clear_flag', 'flag': str(flag)})
+        trigs.append((COMMENT_PREFIX + 'Lights ' + label, 'triggerFront',
+                      {'predicate': 'c_flag_is_true', 'flag': str(flag)}, acts))
+    return trigs
+
+
+def _action_code(a) -> str:
+    p = a['predicate']
+    if p == 'a_do_script':
+        return 'a_do_script(' + a['text'].text + ')'
+    if p == 'a_set_carrier_illumination_mode':
+        return 'a_set_carrier_illumination_mode(%d, %d)' % (a['unit'], a['lightsMode'])
+    if p == 'a_clear_flag':
+        return 'a_clear_flag(' + lua_str(a['flag']) + ')'
+    raise ValueError(p)
+
+
+def render_trigger(idx: int, trig):
+    """The five Lua values for trigger number idx, exactly as the editor writes them."""
+    comment, kind, rule, actions = trig
+    if rule['predicate'] == 'c_time_after':
+        cond = 'return(c_time_after(%d) )' % rule['seconds']
+    else:
+        cond = 'return(c_flag_is_true(' + lua_str(rule['flag']) + ') )'
+    code = ''.join(_action_code(a) + ';' for a in actions)
+    if kind == 'triggerOnce':
+        code += ' mission.trig.func[%d]=nil;' % idx
+        func = 'if mission.trig.conditions[%d]() then mission.trig.actions[%d]() end' % (idx, idx)
+    else:
+        func = ('if mission.trig.conditions[%d]() then if not mission.trig.flag[%d] then '
+                'mission.trig.actions[%d](); mission.trig.flag[%d] = true;end; else '
+                'mission.trig.flag[%d] = false; end;') % (idx, idx, idx, idx, idx)
+    rule_tbl = {
+        'rules': {1: dict(rule)},
+        'comment': comment,
+        'eventlist': '',
+        'predicate': kind,
+        'actions': {i + 1: dict(a) for i, a in enumerate(actions)},
+        'colorItem': '0xff8800ff',
+    }
+    return {
+        'trigrules': rule_tbl,
+        'conditions': cond,
+        'actions': Raw(lua_long(code)) if '\n' in code else code,
+        'func': func,
+        'flag': True,
+    }
+
+
+TRIG_PARTS = ('conditions', 'actions', 'func', 'flag')
+
+
+def _tables(root: Node):
+    trig, rules = root.get('trig'), root.get('trigrules')
+    if trig is None or trig.kind != 'table':
+        raise RuntimeError('mission has no ["trig"] table - open and save it once in the Mission Editor')
+    if rules is None or rules.kind != 'table':
+        raise RuntimeError('mission has no ["trigrules"] table - open and save it once in the Mission Editor')
+    out = {'trigrules': rules}
+    for name in TRIG_PARTS:
+        t = trig.get(name)
+        if t is None or t.kind != 'table':
+            raise RuntimeError('mission.trig has no ["%s"] table - open and save it once in the Mission Editor' % name)
+        out[name] = t
+    return out
+
+
+def _entry_span(src: str, key_start: int, node: Node):
+    """The whole source lines of one `[k] = value,` entry."""
+    s = key_start
+    while s > 0 and src[s - 1] in ' \t':
+        s -= 1
+    if s > 0 and src[s - 1] != '\n':
+        s = key_start
+    e = node.end
+    m = re.compile(r'[ \t]*[,;]?[ \t]*(?:--[^\n]*)?\n?').match(src, e)
+    return s, m.end()
+
+
+def _apply(src: str, edits) -> str:
+    for start, end, text in sorted(edits, key=lambda x: (x[0], x[1]), reverse=True):
+        src = src[:start] + text + src[end:]
+    return src
+
+
+_LEGACY_RE = re.compile(r'\n {12}\[\d+\] =\n {12}(?=\{\n {16}\["rules"\] =\n)')
+
+
+def strip_legacy_patch(src: str) -> str:
+    """Remove what the first patcher version inserted: trigger-rule tables,
+    always written with a 12-space indent, in a table that is not trigrules."""
+    edits = []
+    for m in _LEGACY_RE.finditer(src):
+        try:
+            node = parse_value(src, m.end())
+        except LuaParseError:
+            continue
+        comment = node.get('comment')
+        if comment is not None and str(comment.value).startswith(COMMENT_PREFIX):
+            _s, e = _entry_span(src, m.start() + 1, node)
+            edits.append((m.start() + 1, e, ''))
+    return _apply(src, edits)
+
+
+def our_indices(tabs):
+    """Indices of the triggers this patcher owns, by their comment."""
+    idx = {}
+    for k, _ks, n in tabs['trigrules'].entries():
+        c = n.get('comment') if n.kind == 'table' else None
+        if isinstance(k, int) and c is not None and str(c.value).startswith(COMMENT_PREFIX):
+            idx[k] = str(c.value)
+    return idx
+
+
+def strip_patch(src: str):
+    """Remove our triggers.  Returns (new source, how many were removed)."""
+    src = strip_legacy_patch(src)
+    root = parse_mission(src)
+    tabs = _tables(root)
+    mine = our_indices(tabs)
+    if not mine:
+        return src, 0
+    top = max([k for k, _ks, _n in tabs['trigrules'].entries() if isinstance(k, int)] or [0])
+    if sorted(mine) != list(range(top - len(mine) + 1, top + 1)):
+        raise RuntimeError(
+            'Triggers were added after the CarrierGUI ones, so they cannot be removed '
+            'automatically. Delete the "CarrierGUI: ..." triggers in the Mission Editor, '
+            'or restore the .miz.bak.')
+    edits = []
+    for name, t in tabs.items():
+        for k, ks, n in t.entries():
+            if k in mine:
+                s, e = _entry_span(src, ks, n)
+                edits.append((s, e, ''))
+    return _apply(src, edits), len(mine)
+
+
+def patch_mission_lua(mission_src: str, report=None) -> str:
+    """Add (or refresh) the bridge-load trigger and the deck-lights triggers."""
+    say = report or (lambda _m: None)
+    src, removed = strip_patch(mission_src)
+    if removed:
+        say('  replaced %d existing CarrierGUI triggers' % removed)
+    root = parse_mission(src)
+    tabs = _tables(root)
+    carriers = find_carriers(root)
+    if carriers:
+        say('  carriers: ' + ', '.join('%s (%s, unit %d)' % (n, t, u) for u, n, t in carriers))
+    else:
+        say('  no carrier found in this mission - deck-lights triggers skipped')
+    next_idx = 1
+    for t in tabs.values():
+        for k, _ks, _n in t.entries():
+            if isinstance(k, int) and k >= next_idx:
+                next_idx = k + 1
+    edits = []
+    blocks = {name: [] for name in tabs}
+    for trig in build_triggers(carriers):
+        parts = render_trigger(next_idx, trig)
+        for name in tabs:
+            blocks[name].append((next_idx, parts[name]))
         next_idx += 1
+    for name, t in tabs.items():
+        line_start = src.rfind('\n', 0, t.close) + 1
+        base = src[line_start:t.close]
+        own_line = base.strip() == ''
+        if not own_line:
+            base = ''
+        unit = '\t' if '\t' in base else '    '
+        ind = base + unit
+        text = ''.join(ind + '[%d] = ' % i + lua_dump(v, ind, unit) + ',\n' for i, v in blocks[name])
+        if t.items and not t.sep_ok:
+            last = t.items[-1][2]
+            edits.append((last.end, last.end, ','))
+        if own_line:
+            edits.append((line_start, line_start, text))
+        else:
+            edits.append((t.close, t.close, '\n' + text))
+    return _apply(src, edits)
 
-    insertion = ''.join(new_entries)
 
-    # Insert insertion right before the closing '}' of the actions table.
-    # We locate the actions block more carefully by counting braces from the
-    # opening '{' captured by m.
-    start = m.end()
-    depth = 1
-    i = start
-    while i < len(mission_src) and depth > 0:
-        ch = mission_src[i]
-        if ch == '{':
-            depth += 1
-        elif ch == '}':
-            depth -= 1
-        i += 1
-    if depth != 0:
-        raise RuntimeError('Unbalanced braces in ["actions"] table')
-    close_brace_idx = i - 1
-    # Insert at column 0 of the close-brace's line (i.e. right after the
-    # previous '\n'), NOT immediately before the close brace itself.
-    # Otherwise the close brace's leading indent (tabs) ends up prefixed
-    # to our 12-space-indented "[N] =" lines and downstream strip-by-indent
-    # regex can't find them.
-    line_start = mission_src.rfind('\n', 0, close_brace_idx) + 1
-    return mission_src[:line_start] + insertion + mission_src[line_start:]
+def verify_mission_lua(src: str):
+    """Re-parse a patched mission and check our triggers are complete.
+    Returns (ok, list of problems, list of our trigger comments)."""
+    problems = []
+    try:
+        root = parse_mission(src)
+        tabs = _tables(root)
+    except Exception as e:                    # noqa: BLE001 - report anything
+        return False, ['mission does not parse: %s' % e], []
+    mine = our_indices(tabs)
+    if COMMENT_BRIDGE not in mine.values():
+        problems.append('bridge-load trigger missing from trigrules')
+    for i, comment in sorted(mine.items()):
+        for name in TRIG_PARTS:
+            n = tabs[name].get(i)
+            want = 'const' if name == 'flag' else 'str'
+            if n is None or n.kind != want:
+                problems.append('%s: mission.trig.%s[%d] missing' % (comment, name, i))
+        f = tabs['func'].get(i)
+        if f is not None and f.kind == 'str' and ('conditions[%d]' % i) not in f.value:
+            problems.append('%s: func[%d] points at another trigger' % (comment, i))
+    if _LEGACY_RE.search(src) and strip_legacy_patch(src) != src:
+        problems.append('old-format CarrierGUI entries are still present')
+    return (not problems), problems, [c for _i, c in sorted(mine.items())]
 
 
 # ---------------------------------------------------------------------------
@@ -370,14 +565,14 @@ def _open_patchlog(miz_path: Path):
         return None, None
 
 
-def _verify_patch(miz_path: Path) -> int:
-    """Re-open the patched .miz, count markers, return count."""
+def _verify_patch(miz_path: Path):
+    """Re-open the patched .miz and check our triggers are complete."""
     try:
         with zipfile.ZipFile(miz_path) as z:
-            data = z.read('mission')
-        return data.count(MARKER.encode('utf-8'))
-    except Exception:
-        return -1
+            data = z.read('mission').decode('utf-8')
+    except Exception as e:                    # noqa: BLE001
+        return False, ['cannot re-open the patched .miz: %s' % e], []
+    return verify_mission_lua(data)
 
 
 def patch_miz(miz_path: Path) -> None:
@@ -422,7 +617,7 @@ def patch_miz(miz_path: Path) -> None:
             L(f'  mission size before: {mission_file.stat().st_size} bytes')
 
             src = mission_file.read_bytes().decode('utf-8')
-            new_src = patch_mission_lua(src)
+            new_src = patch_mission_lua(src, L)
             mission_file.write_bytes(new_src.encode('utf-8'))
             L(f'  mission size after:  {mission_file.stat().st_size} bytes')
 
@@ -453,16 +648,20 @@ def patch_miz(miz_path: Path) -> None:
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
-        # Self-validate: re-open the .miz and verify our markers landed.
-        n = _verify_patch(miz_path)
-        L(f'  verify: {n} CarrierGUI markers in patched mission (expected 12)')
-        if n < 12:
-            L('  !! VERIFY FAILED — patch did not take. Restoring from backup.')
+        # Self-validate: re-open the .miz and check every trigger is complete.
+        ok, problems, ours = _verify_patch(miz_path)
+        L(f'  verify: {len(ours)} CarrierGUI triggers in the patched mission')
+        for c in ours:
+            L(f'    - {c}')
+        if not ok:
+            for pr in problems:
+                L(f'  !! {pr}')
+            L('  !! VERIFY FAILED - restoring from backup.')
             shutil.copy2(backup, miz_path)
             L(f'  restored {miz_path.name} from {backup.name}')
             raise RuntimeError(
-                f'Post-patch verify expected 12 markers, found {n}. '
-                'Backup restored; .miz is back to its original state.')
+                'Post-patch verify failed: ' + '; '.join(problems) +
+                '. Backup restored; the .miz is back to its original state.')
         print(f'  patched: {miz_path.name}  (verified OK)')
         if log:
             log.write(f'\nRESULT: SUCCESS\n')
@@ -492,7 +691,7 @@ def revert_miz(miz_path: Path) -> None:
         # Read as bytes to preserve original line endings (DCS missions
         # use LF; text-mode I/O on Windows would translate to CRLF).
         src = mission_file.read_bytes().decode('utf-8')
-        new_src = strip_existing_patch(src)
+        new_src, _n = strip_patch(src)
         if src == new_src:
             print(f'  nothing to revert in {miz_path.name}')
             return
